@@ -35,3 +35,25 @@ def measure_depth_stability(point_series):
                 point_depth_std_max_mm=float(point_std.max()),
                 center_depth_std_mm=float(center_depths.std(ddof=1)),
                 center_depth_range_mm=float(np.ptp(center_depths)))
+
+
+def measure_vertical_errors(primary, secondary):
+    """Диагностика, не коррекция: знак = y основной минус y дополнительной."""
+    primary, secondary = (np.asarray(p, dtype=np.float64) for p in (primary, secondary))
+    if any(p.shape != (49, 2) or not np.isfinite(p).all() for p in (primary, secondary)):
+        raise ValueError('Нужно 49 ректифицированных соответствий')
+    signed = primary[:, 1] - secondary[:, 1]
+    absolute = np.abs(signed)
+    bias = float(np.median(signed))
+    residual = signed - bias
+    return dict(vertical_mean_px=float(absolute.mean()),
+                vertical_max_px=float(absolute.max()),
+                vertical_signed_mean_px=float(signed.mean()),
+                vertical_signed_median_px=bias,
+                vertical_rms_px=float(np.sqrt(np.mean(signed ** 2))),
+                vertical_residual_rms_px=float(np.sqrt(np.mean(residual ** 2))),
+                vertical_residual_max_px=float(np.max(np.abs(residual))),
+                vertical_errors_px=absolute.tolist(),
+                signed_vertical_errors_px=signed.tolist(),
+                vertical_residuals_px=residual.tolist(),
+                rectified_points={'primary': primary.tolist(), 'secondary': secondary.tolist()})

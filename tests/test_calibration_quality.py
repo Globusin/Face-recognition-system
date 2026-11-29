@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability
+from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability, measure_vertical_errors
 from utils.stereo.stereo_calibration import CalibrationSession, board_points
 
 
@@ -26,6 +26,21 @@ class QualityTests(unittest.TestCase):
         self.assertGreater(measure_planarity(bent)['plane_rms_mm'], 1)
         with self.assertRaises(ValueError):
             measure_planarity(np.zeros((49, 3)))
+
+    def test_signed_vertical_offset_and_residual(self):
+        left = self.points[:, :2].copy()
+        right = left.copy()
+        right[:, 1] += 6
+        right[0, 1] += 2
+        result = measure_vertical_errors(left, right)
+        self.assertEqual(result['vertical_signed_median_px'], -6)
+        self.assertEqual(result['vertical_max_px'], 8)
+        self.assertAlmostEqual(result['vertical_residual_rms_px'], 2 / 7)
+        self.assertEqual(result['signed_vertical_errors_px'][0], -8)
+        self.assertEqual(len(result['vertical_errors_px']), 49)
+        self.assertEqual(measure_vertical_errors(right, left)['vertical_signed_median_px'], 6)
+        with self.assertRaises(ValueError):
+            measure_vertical_errors(left[:48], right)
 
     def test_depth_noise_is_not_removed_by_plane_fit(self):
         series = [self.points + (0, 0, offset) for offset in (-1, 0, 1)]

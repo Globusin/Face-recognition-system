@@ -18,7 +18,7 @@ from utils.common.config_loader import load_config
 from utils.common.maintenance import maintenance
 from utils.common.logger import log_info
 from utils.paths import PROJECT_ROOT
-from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability
+from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability, measure_vertical_errors
 from utils.common.timing import record_duration, summarize_durations
 
 
@@ -216,13 +216,12 @@ def measure_board_geometry(primary, secondary, arrays, square_mm=SQUARE_MM):
         raise ValueError('Некорректные расстояния после триангуляции')
 
     errors = np.abs(lengths - square_mm)
-    vertical = np.abs(points[0][:, 1] - points[1][:, 1])
+    vertical = measure_vertical_errors(*points)
 
     return dict(expected_mm=square_mm, segments=len(lengths), mean_length_mm=float(lengths.mean()),
                 mean_error_mm=float(errors.mean()), max_error_mm=float(errors.max()),
                 mean_error_percent=float(errors.mean() / square_mm * 100),
-                vertical_mean_px=float(vertical.mean()), vertical_max_px=float(vertical.max()),
-                **measure_planarity(xyz))
+                **vertical, **measure_planarity(xyz))
 
 
 def write_json(path, data):
