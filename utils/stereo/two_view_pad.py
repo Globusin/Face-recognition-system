@@ -104,7 +104,8 @@ def extract_face_points(image):
     return points
 
 
-def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None):
+def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, *,
+                          record_points=False):
     rectified = []
     for points, suffix in ((primary, '1'), (secondary, '2')):
         points = np.asarray(points, dtype=np.float64)
@@ -116,7 +117,8 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None):
 
     if not all(np.isfinite(points).all() for points in rectified):
         raise ValueError('Некорректные координаты после выравнивания камер')
-    vertical = np.abs(rectified[0][:, 1] - rectified[1][:, 1])
+    signed_vertical = rectified[0][:, 1] - rectified[1][:, 1]
+    vertical = np.abs(signed_vertical)
     worst_index = int(np.argmax(vertical))
     group_start = 0
     for name, count in zip(GROUP_NAMES, GROUP_LENGTHS):
@@ -128,7 +130,18 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None):
         diagnostics.update(worst_point_number=worst_index + 1, worst_point_name=point_name,
                            vertical_mean_px=float(vertical.mean()), vertical_max_px=float(vertical.max()),
                            vertical_limit_px=limits['max_vertical_px'],
-                           exceeding_points=int(np.count_nonzero(vertical > limits['max_vertical_px'])))
+                           exceeding_points=int(np.count_nonzero(vertical > limits['max_vertical_px'])),
+                           vertical_median_px=float(np.median(vertical)),
+                           vertical_p95_px=float(np.percentile(vertical, 95)),
+                           vertical_errors_px=vertical.tolist(),
+                           signed_vertical_errors_px=signed_vertical.tolist())
+        if record_points:
+            diagnostics.update(
+                raw_points={'primary': np.asarray(primary).tolist(),
+                            'secondary': np.asarray(secondary).tolist()},
+                rectified_points={'primary': rectified[0].tolist(),
+                                  'secondary': rectified[1].tolist()},
+            )
     if vertical.max() > limits['max_vertical_px']:
         raise ValueError(f'Точка №{worst_index + 1} ({point_name}): '
                          f'расхождение по вертикали {vertical.max():.2f} px, '
@@ -151,6 +164,13 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None):
         if np.any(projected[2] <= 0):
             raise ValueError('Точки находятся за камерой')
         reprojection.extend(np.linalg.norm((projected[:2] / projected[2]).T - expected, axis=1))
+    if diagnostics is not None:
+        diagnostics['reprojection_max_px'] = float(max(reprojection))
+        if record_points:
+            diagnostics['reprojection_errors_px'] = {
+                'primary': np.asarray(reprojection[:31]).tolist(),
+                'secondary': np.asarray(reprojection[31:]).tolist(),
+            }
     if max(reprojection) > limits['max_reprojection_px']:
         raise ValueError('Слишком большая ошибка репроекции точек лица')
 
@@ -192,7 +212,8 @@ def inspect_pair(pair, arrays, image_size, limits, temporal_context=None, *, sta
         ages_ns = [now - frame.timestamp_ns for frame in frames]
         delta_ms = abs(frames[0].timestamp_ns - frames[1].timestamp_ns) / 1_000_000
         diagnostics.update(primary_age_ms=ages_ns[0] / 1e6,
-                           secondary_age_ms=ages_ns[1] / 1e6)
+                           secondary_age_ms=ages_ns[1] / 1e6,
+                           signed_delta_ms=(frames[0].timestamp_ns - frames[1].timestamp_ns) / 1e6)
         if any(age < 0 for age in ages_ns):
             raise ValueError('Некорректная временная метка пары кадров')
         if any(age > 1_000_000_000 for age in ages_ns):
