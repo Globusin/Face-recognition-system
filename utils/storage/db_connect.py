@@ -73,6 +73,7 @@ def create_embeddings_tables():
     create_embeddings_table()
     create_users_table()
     create_users_to_embeddings_table()
+    create_sface_embeddings_table()
     create_access_audit_table()
 
 def create_embeddings_table():
@@ -161,6 +162,84 @@ def create_users_to_embeddings_table():
             
             conn.commit()
             log_debug("Таблица users_to_embeddings успешно создана")
+
+
+def create_sface_embeddings_table():
+    """Отдельное пространство SFace; даже старая ветка не увидит эти векторы."""
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS sface_embeddings (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    embedding vector(128) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS sface_embeddings_user_idx
+                ON sface_embeddings(user_id)
+            """)
+
+
+def register_sface_embedding(embedding, *, username=None, user_id=None):
+    """Атомарная регистрация нового пользователя или шаблона существующего."""
+    if (username is None) == (user_id is None):
+        raise ValueError('Укажите имя нового или ID существующего пользователя')
+    vector = np.asarray(embedding, dtype=np.float32)
+    if vector.shape != (128,) or not np.isfinite(vector).all() or not np.isclose(np.linalg.norm(vector), 1.0, atol=1e-4):
+        raise ValueError('Некорректный нормализованный эмбеддинг SFace')
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            if user_id is None:
+                if not isinstance(username, str) or not username.strip():
+                    raise ValueError('Имя пользователя обязательно')
+                cur.execute("INSERT INTO users (username) VALUES (%s) RETURNING id",
+                            (username.strip(),))
+                user_id = cur.fetchone()[0]
+            else:
+                cur.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (user_id,))
+                if cur.fetchone() is None:
+                    raise ValueError('Пользователь не найден')
+            cur.execute("""
+                INSERT INTO sface_embeddings (user_id, embedding)
+                VALUES (%s, %s)
+            """, (user_id, embedding_to_string(vector)))
+            return user_id
+
+
+def find_nearest_sface_user(target_embedding):
+    """Никогда не обращается к таблице dlib."""
+    with _lookup_connection() as conn:
+        with conn.cursor() as cur, measure_time("SQL: ближайший пользователь SFace"):
+            cur.execute("""
+                SELECT user_id, embedding <=> %s AS distance
+                FROM sface_embeddings
+                ORDER BY distance, id
+                LIMIT 1
+            """, (embedding_to_string(target_embedding),))
+            result = cur.fetchone()
+            return result if result is not None else (None, None)
+
+
+def get_users_with_embedding_models():
+    """Метаданные регистрации без выдачи биометрических векторов."""
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT u.id, u.username, u.created_at,
+                    EXISTS (SELECT 1 FROM users_to_embeddings l
+                            JOIN embeddings e ON e.id=l.embedding_id WHERE l.user_id=u.id),
+                    EXISTS (SELECT 1 FROM sface_embeddings s WHERE s.user_id=u.id)
+                FROM users u ORDER BY u.id
+            """)
+            return [
+                {'id': uid, 'name': name,
+                 'date_registered': created.strftime('%Y-%m-%d') if created else None,
+                 'embedding_models': [model for model, exists in
+                                      [('dlib', has_dlib), ('sface', has_sface)] if exists]}
+                for uid, name, created, has_dlib, has_sface in cur.fetchall()
+            ]
 
 
 def create_access_audit_table():
