@@ -20,6 +20,7 @@ from utils.common.logger import log_info
 from utils.paths import PROJECT_ROOT
 from utils.stereo.calibration_quality import (
     measure_planarity, measure_depth_stability, measure_vertical_errors, summarize_vertical_series,
+    align_board_corner_order, CORNER_ORDER_MARGIN_PX,
 )
 from utils.common.timing import record_duration, summarize_durations
 
@@ -774,8 +775,9 @@ class CalibrationSession:
             last_sequences = (reference['pair'].primary.sequence, reference['pair'].secondary.sequence)
             point_series = []
             frames = []
+            order_checks = []
             started = time.perf_counter()
-            report = dict(version=2, session_id=session_id, calibration_id=calibration_id,
+            report = dict(version=3, session_id=session_id, calibration_id=calibration_id,
                           created_at=datetime.now(timezone.utc).isoformat(), square_mm=self.square_mm,
                           calibration_created_at=metadata.get('created_at'), cameras=self.signature,
                           position=position, reference_observation_id=observation_id,
@@ -784,7 +786,9 @@ class CalibrationSession:
                           calibration_validation_fingerprint=metadata.get('validation', {}).get('fingerprint'),
                           image_size=list(self.image_size),
                           requested_frames=10, interval_seconds=0.3, movement_limit_px=5,
-                          status='not_measurable', frames=frames)
+                          status='not_measurable', frames=frames,
+                          corner_order_checks=order_checks,
+                          corner_order_margin_px=CORNER_ORDER_MARGIN_PX)
 
             try:
                 for _ in range(10):
@@ -799,15 +803,41 @@ class CalibrationSession:
                         raise ValueError('Повторный или устаревший кадр в серии')
                     last_sequences = sequences
 
+                    # Сохраняем диагностику и для отклонённой пары, до триангуляции.
+                    order_check = dict(primary_sequence=sequences[0], secondary_sequence=sequences[1],
+                                       cameras={}, status='rejected')
+                    order_checks.append(order_check)
+                    aligned = {}
                     for role in ('primary', 'secondary'):
                         corners = observation['corners'][role]
                         if corners is None:
-                            raise ValueError('Доска потеряна, повторите серию')
-                        shift = np.linalg.norm(corners - reference['corners'][role], axis=2)
-                        if shift.max() > 5:
-                            raise ValueError('Доска сдвинулась или изменился порядок углов, повторите серию')
+                            order_check['cameras'][role] = dict(status='board_missing')
+                            raise ValueError(f'{role}: доска потеряна, повторите серию')
+                        try:
+                            aligned[role], diagnostics = align_board_corner_order(
+                                corners, reference['corners'][role])
+                        except ValueError as error:
+                            order_check['cameras'][role] = dict(status='invalid_corners', reason=str(error))
+                            raise
+                        diagnostics['status'] = 'aligned'
+                        order_check['cameras'][role] = diagnostics
+                        if diagnostics['ambiguous']:
+                            diagnostics['status'] = 'ambiguous'
+                            raise ValueError(f'{role}: неоднозначный порядок углов '
+                                             f'(отрыв RMS {diagnostics["order_margin_px"]:.2f} px), повторите серию')
+                        if diagnostics['max_shift_px'] > report['movement_limit_px']:
+                            diagnostics['status'] = 'shift_exceeded'
+                            raise ValueError(f'{role}: угол №{diagnostics["worst_corner_number"]}, '
+                                             f'смещение {diagnostics["max_shift_px"]:.2f} px '
+                                             f'после поворота сетки на {diagnostics["rotation_degrees"]}°; '
+                                             f'предел {report["movement_limit_px"]} px, повторите серию')
+                        if diagnostics['rotation_degrees']:
+                            log_info(f'Порядок углов {role}: поворот сетки '
+                                     f'{diagnostics["rotation_degrees"]}°, '
+                                     f'максимальное смещение {diagnostics["max_shift_px"]:.2f} px')
+                    order_check['status'] = 'accepted'
 
-                    xyz, rectified = triangulate_board(observation['corners']['primary'], observation['corners']['secondary'], arrays)
+                    xyz, rectified = triangulate_board(aligned['primary'], aligned['secondary'], arrays)
                     vertical = measure_vertical_errors(*rectified)
                     point_series.append(xyz)
                     frames.append(dict(primary_sequence=sequences[0], secondary_sequence=sequences[1],

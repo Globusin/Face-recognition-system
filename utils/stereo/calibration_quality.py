@@ -74,3 +74,43 @@ def summarize_vertical_series(frames):
                 vertical_residual_rms_px=float(np.sqrt(np.mean(residual ** 2))),
                 vertical_corner_signed_mean_px=np.mean(signed, axis=0).tolist(),
                 vertical_corner_std_px=np.std(signed, axis=0, ddof=1).tolist())
+
+
+# Минимальный отрыв лучшего порядка от второго по RMS в исходных пикселях.
+CORNER_ORDER_MARGIN_PX = 1.0
+
+
+def align_board_corner_order(corners, reference):
+    """Согласует нумерацию с исходной сеткой, не изменяя координат углов.
+
+    Перебираются только четыре циклических поворота 7x7. Отражения,
+    перенос, масштаб и подгонка гомографии не допускаются.
+    """
+    current, reference = (np.asarray(p, dtype=np.float64) for p in (corners, reference))
+    if any(p.shape not in ((49, 1, 2), (49, 2)) or not np.isfinite(p).all()
+           for p in (current, reference)):
+        raise ValueError('Нужно 49 корректных углов для согласования порядка')
+    shape = current.shape
+    grid = current.reshape(7, 7, 2)
+    reference = reference.reshape(49, 2)
+    candidates = []
+    for rotation in range(4):
+        ordered = np.ascontiguousarray(np.rot90(grid, rotation).reshape(49, 2))
+        shifts = np.linalg.norm(ordered - reference, axis=1)
+        candidates.append((float(np.sqrt(np.mean(shifts ** 2))), rotation, ordered, shifts))
+    candidates.sort(key=lambda candidate: candidate[0])
+    rms, rotation, ordered, shifts = candidates[0]
+    margin = candidates[1][0] - rms
+    diagnostics = dict(
+        rotation_degrees=rotation * 90,
+        rms_shift_px=rms,
+        mean_shift_px=float(shifts.mean()),
+        max_shift_px=float(shifts.max()),
+        worst_corner_number=int(np.argmax(shifts)) + 1,
+        shifts_px=shifts.tolist(),
+        candidate_rms_px={str(c[1] * 90): c[0] for c in candidates},
+        order_margin_px=margin,
+        minimum_order_margin_px=CORNER_ORDER_MARGIN_PX,
+        ambiguous=margin <= CORNER_ORDER_MARGIN_PX,
+    )
+    return ordered.reshape(shape), diagnostics
