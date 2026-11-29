@@ -305,6 +305,32 @@ def annotated_preview(image, corners):
     return 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode('ascii')
 
 
+def board_rectified_preview(image, role, arrays, geometry):
+    """Общие горизонтали из основной камеры, углы без сдвига координат."""
+    prefix = {'primary': 'map1', 'secondary': 'map2'}[role]
+    map_x, map_y = arrays[prefix + '_x'], arrays[prefix + '_y']
+    if any(grid.shape != image.shape[:2] or not np.isfinite(grid).all()
+           for grid in (map_x, map_y)):
+        raise ValueError('Некорректные карты ректификации')
+    preview = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR)
+    primary = np.asarray(geometry['rectified_points']['primary'])
+    points = np.asarray(geometry['rectified_points'][role])
+    height, width = preview.shape[:2]
+    # Семь линий через центральный столбец основной доски, одинаковые на двух кадрах.
+    for index in range(3, 49, 7):
+        y = int(round(primary[index, 1]))
+        if 0 <= y < height:
+            cv2.line(preview, (0, y), (width - 1, y), (0, 255, 0), 1)
+    for index, point in enumerate(points):
+        x, y = map(int, np.rint(point))
+        if not (0 <= x < width and 0 <= y < height):
+            continue
+        cv2.circle(preview, (x, y), 5, (0, 140, 255) if role == 'secondary' else (255, 220, 0), 2)
+        cv2.putText(preview, str(index + 1), (x + 6, y - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1, cv2.LINE_AA)
+    return annotated_preview(preview, None)
+
+
 def camera_signature(manager):
     """Устройства и режимы камер, к которым привязана калибровка"""
     status = manager.get_status()
@@ -608,10 +634,7 @@ class CalibrationSession:
                            for grid in (map_x, map_y)):
                         raise ValueError('Некорректные карты ректификации')
 
-                    image = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR)
-                    for y in range(0, image.shape[0], 40):
-                        cv2.line(image, (0, y), (image.shape[1] - 1, y), (0, 255, 0), 1)
-                    previews[role] = annotated_preview(image, None)
+                    previews[role] = board_rectified_preview(image, role, arrays, geometry)
 
             return dict(session_id=session_id, pair_index=index, pair_indices=indices,
                         delta_ms=samples[index - 1].get('delta_ms'), previews=previews, geometry=geometry)
@@ -649,6 +672,15 @@ class CalibrationSession:
             geometry = measure_board_geometry(observation['corners']['primary'], observation['corners']['secondary'],
                                               arrays, self.square_mm)
 
+            previews = {}
+            preview_error = None
+            if 'images' in observation and 'rectified_points' in geometry:
+                try:
+                    previews = {role: board_rectified_preview(image, role, arrays, geometry)
+                                for role, image in observation['images'].items()}
+                except (ValueError, KeyError, cv2.error) as error:
+                    preview_error = str(error)
+
             # Проверки внутри исходной сессии не служат независимым подтверждением
             check_id = None
             if session_id != calibration_id:
@@ -664,7 +696,8 @@ class CalibrationSession:
             log_info(f'Проверка геометрии: средняя ошибка {geometry["mean_error_mm"]:.3f} мм, '
                      f'максимальная {geometry["max_error_mm"]:.3f} мм, параметры не изменены')
             return dict(geometry=geometry, calibration_id=calibration_id, observation_id=observation_id,
-                        independent_check_id=check_id)
+                        independent_check_id=check_id, previews=previews, preview_error=preview_error,
+                        delta_ms=getattr(observation.get('pair'), 'delta_ms', None))
 
     def validate(self, session_id, calibration_id, mounting_confirmed, review_confirmed):
         with self.lock:
