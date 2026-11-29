@@ -1,11 +1,42 @@
 """Регрессии экспериментального режима без камер."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from utils.stereo.motion_experiment import _save_frames
 from scripts.benchmark_stereo_motion import make_schedule
 from utils.stereo.motion_measurement import recorded_pairs, select_pairs
 from utils.stereo.motion_analysis import summarize
 
 
 class MotionExperimentTests(unittest.TestCase):
+    def test_save_progress_reports_actual_written_frames(self):
+        frame = SimpleNamespace(sequence=1, timestamp_ns=100, read_time_ms=1.0, image=object())
+        records = {'primary': [frame], 'secondary': [frame]}
+        progress = Mock()
+        with TemporaryDirectory() as root:
+            with patch('utils.stereo.motion_experiment.cv2.imwrite', return_value=True) as write:
+                progress.side_effect = lambda saved, total: self.assertEqual(write.call_count, saved)
+                stats = _save_frames(Path(root), records, 3.0, progress)
+                self.assertEqual([call.args for call in progress.call_args_list],
+                                 [(0, 2), (1, 2), (2, 2)])
+                self.assertEqual(stats['primary']['frames'], 1)
+                self.assertTrue((Path(root) / 'secondary' / 'frames.jsonl').is_file())
+
+    def test_save_progress_error_does_not_interrupt_writes(self):
+        frame = SimpleNamespace(sequence=1, timestamp_ns=100, read_time_ms=1.0, image=object())
+        records = {'primary': [frame], 'secondary': [frame]}
+        progress = Mock(side_effect=RuntimeError('TFT error'))
+        with TemporaryDirectory() as root:
+            with patch('utils.stereo.motion_experiment.cv2.imwrite', return_value=True) as write, \
+                    patch('utils.stereo.motion_experiment.log_warning'):
+                stats = _save_frames(Path(root), records, 3.0, progress)
+                self.assertEqual(write.call_count, 2)
+                self.assertEqual(stats['secondary']['frames'], 1)
+                progress.assert_called_once_with(0, 2)
+
     def test_schedule(self):
         plan=make_schedule(20,42)
         self.assertEqual(len(plan),120)

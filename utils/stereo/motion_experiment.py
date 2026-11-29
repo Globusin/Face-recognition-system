@@ -10,6 +10,7 @@ from pathlib import Path
 import cv2
 
 from utils.capture.camera_manager import CameraManager
+from utils.common.logger import log_warning
 from utils.stereo.stereo_calibration import camera_signature, load_calibration, write_json
 from utils.stereo.stereo_liveness import liveness_settings
 from utils.stereo.two_view_pad import measurement_limits
@@ -71,7 +72,7 @@ def create_experiment(name, config, manager, protocol):
 
 
 def capture_trial(manager, folder, condition, trial, *, duration=3.0,
-                  memory_mib=512, cue=None):
+                  memory_mib=512, cue=None, on_save_progress=None):
     """Два потребителя независимых кадров; PNG записываются только после захвата."""
     if not 0.5 < duration <= 10 or memory_mib <= 0:
         raise ValueError('Некорректная длительность или лимит памяти')
@@ -120,7 +121,35 @@ def capture_trial(manager, folder, condition, trial, *, duration=3.0,
         stop.set()
         for thread in threads:
             thread.join()
+    stats = _save_frames(folder, records, duration, on_save_progress)
+    info = dict(trial=trial, condition=condition, start_ns=start_ns, end_ns=end_ns,
+                cue_ns=cue_ns, duration_seconds=duration, camera_stats=stats,
+                captured_bytes=used_bytes, errors=errors,
+                status='complete' if not errors and cue_ns is not None
+                and all(records.values()) else 'incomplete')
+    write_json(folder / 'trial.json', info)
+    return info
+
+
+def _save_frames(folder, records, duration, on_save_progress=None):
+    """Сохраняет кадры после захвата и сообщает прогресс без влияния на данные."""
     stats = {}
+    total = sum(len(frames) for frames in records.values())
+    saved = 0
+    callback = on_save_progress
+
+    def notify():
+        nonlocal callback
+        if callback is not None:
+            try:
+                callback(saved, total)
+            except Exception as error:
+                # Сбой индикации не должен прерывать сохранение эксперимента.
+                log_warning(f'Индикация сохранения недоступна: {error}')
+                callback = None
+
+    # Первый вызов происходит только после завершения потоков захвата.
+    notify()
     for role, frames in records.items():
         target = folder / role
         target.mkdir(mode=0o700)
@@ -133,14 +162,10 @@ def capture_trial(manager, folder, condition, trial, *, duration=3.0,
                 stream.write(json.dumps(dict(sequence=frame.sequence,
                     timestamp_ns=frame.timestamp_ns, read_time_ms=frame.read_time_ms,
                     file=filename), allow_nan=False) + '\n')
+                saved += 1
+                notify()
         gaps = sum(max(0, b.sequence - a.sequence - 1)
                    for a, b in zip(frames, frames[1:]))
         stats[role] = dict(frames=len(frames), missing_between=gaps,
                            effective_fps=len(frames) / duration)
-    info = dict(trial=trial, condition=condition, start_ns=start_ns, end_ns=end_ns,
-                cue_ns=cue_ns, duration_seconds=duration, camera_stats=stats,
-                captured_bytes=used_bytes, errors=errors,
-                status='complete' if not errors and cue_ns is not None
-                and all(records.values()) else 'incomplete')
-    write_json(folder / 'trial.json', info)
-    return info
+    return stats

@@ -86,11 +86,41 @@ def main():
                 print('\aДВИЖЕНИЕ!', flush=True)
                 if display:
                     display.show_text('Действие')
-            info = capture_trial(manager, folder / f'{i:04d}', condition, i,
-                                 duration=3.0, memory_mib=args.memory_mib, cue=cue)
+            last_bucket = -1
+
+            def saving(saved, total):
+                nonlocal last_bucket
+                percent = saved * 100 // total if total else 0
+                bucket = percent // 10
+                if bucket == last_bucket:
+                    return
+                last_bucket = bucket
+                if saved == 0:
+                    print('Захват завершён. Можно двигаться. Сохранение кадров...', flush=True)
+                else:
+                    print(f'Сохранение: {saved}/{total} ({percent}%)', flush=True)
+                if display:
+                    # Ограничиваем число обновлений TFT примерно десятью на запись.
+                    title = 'Сохранение' if saved == 0 else f'{percent}%'
+                    display.show_text(title, 'Можно двигаться')
+
+            try:
+                info = capture_trial(manager, folder / f'{i:04d}', condition, i,
+                                     duration=3.0, memory_mib=args.memory_mib, cue=cue,
+                                     on_save_progress=saving)
+            except Exception:
+                if display:
+                    try:
+                        display.show_text('Ошибка', 'Сохранение')
+                        time.sleep(1.5)
+                    except Exception:
+                        pass
+                raise
             print(f"Запись: {info['status']}; {info['camera_stats']}")
             if display:
                 display.show_text('Сохранено' if info['status']=='complete' else 'Ошибка')
+                # Последняя попытка не должна мгновенно исчезать при clear().
+                time.sleep(1.5)
         print(f'Данные сохранены: {folder}')
     finally:
         try:
