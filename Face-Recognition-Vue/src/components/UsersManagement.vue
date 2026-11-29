@@ -7,26 +7,33 @@
             <div class="w-100 d-flex justify-space-between align-center flex-wrap ga-2">
                 <span class="text-h5">Пользователи</span>
 
-                <v-btn @click="() => (dialogVisible = true)" variant="elevated" color="primary"> Добавить </v-btn>
+                <v-btn @click="openRegistration()" variant="elevated" color="primary"> Добавить </v-btn>
             </div>
 
+            <v-alert variant="tonal" type="info" v-if="backend">Активная модель: {{ backend }}. Для SFace нужен отдельный шаблон лица.</v-alert>
             <v-divider  />
             <v-alert v-if="status" variant="tonal" role="status">{{ status }}</v-alert>
 
             <v-data-table :headers="headers" :items="users" :items-per-page="10" class="custom-table">
+                <template v-slot:item.embedding_models="{ item }">
+                    {{ (item.embedding_models || []).join(", ") || "Нет шаблона" }}
+                </template>
                 <template v-slot:item.actions="{ item }">
+                    <v-btn v-if="backend === 'sface'" variant="text" size="small" @click="openRegistration(item)">Добавить SFace</v-btn>
                     <v-btn color="error" variant="text" size="small" @click="deleteUser(item.id)" class="delete-btn"> Удалить </v-btn>
                 </template>
             </v-data-table>
         </div>
         <v-dialog v-model="dialogVisible" max-width="500">
             <v-card>
-                <v-card-title class="text-h5" > Регистрация нового пользователя </v-card-title>
+                <v-card-title class="text-h5">{{ selectedUser ? "Регистрация шаблона SFace" : "Регистрация нового пользователя" }}</v-card-title>
 
                 <v-card-text>
                     <p class="mb-4">Для добавления нового пользователя необходимо встать перед камерой.</p>
 
+                    <p v-if="selectedUser" class="mb-4">Пользователь: {{ selectedUser.name }}. Старые шаблоны сохраняются.</p>
                     <v-text-field
+                        v-if="!selectedUser"
                         v-model="newUserName"
                         label="Введите имя пользователя"
                         placeholder="Иван Иванов"
@@ -52,11 +59,14 @@ export default {
     data() {
         return {
             status: '',
+            backend: null,
+            selectedUser: null,
 
             headers: [
                 { title: 'ID', key: 'id' },
                 { title: 'Имя', key: 'name' },
                 { title: 'Дата регистрации', key: 'date_registered' },
+                { title: 'Модели шаблонов', key: 'embedding_models', sortable: false },
                 { title: 'Действия', key: 'actions', sortable: false },
             ],
 
@@ -71,8 +81,15 @@ export default {
         this.loadUsers();
     },
     methods: {
+        openRegistration(user = null) {
+            this.selectedUser = user;
+            this.newUserName = "";
+            this.dialogVisible = true;
+        },
         async loadUsers() {
             try {
+                const modelResponse = await fetch('/api/embedding-model');
+                this.backend = modelResponse.ok ? (await modelResponse.json()).backend : null;
                 const response = await fetch('/api/get_users');
                 if (!response.ok) {
                     throw new Error(`HTTP error! status: ${response.status}`);
@@ -89,7 +106,8 @@ export default {
             this.status = 'Добавление нового пользователя...';
 
             try {
-                const response = await fetch(`/api/add_user?name=${encodeURIComponent(this.newUserName)}`, {
+                const query = this.selectedUser ? `user_id=${encodeURIComponent(this.selectedUser.id)}` : `name=${encodeURIComponent(this.newUserName)}`;
+                const response = await fetch(`/api/add_user?${query}`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',

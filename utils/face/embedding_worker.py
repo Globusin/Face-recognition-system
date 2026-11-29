@@ -77,8 +77,9 @@ class EmbeddingWorker:
             child.close()
         try:
             status, backend = self._receive(time.monotonic() + 30.0, check)
-            if status != 'ready':
-                raise RuntimeError('Процесс эмбеддингов не подтвердил готовность')
+            from utils.face.recognition import active_embedding_backend
+            if status != 'ready' or backend != active_embedding_backend():
+                raise RuntimeError('Модель рабочего процесса не совпадает с backend приложения; перезапустите приложение')
         except BaseException:
             self.close()
             raise

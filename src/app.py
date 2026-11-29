@@ -10,8 +10,8 @@ import cv2
 
 sys.path.append(str(Path(__file__).parent.parent))
 
-from utils.face.recognition import create_embeddings_from_camera, save_embedding, add_new_user_with_embedding
-from utils.storage.db_connect import get_all_users, delete_user_by_id
+from utils.face.recognition import create_embeddings_from_camera, active_embedding_backend, register_active_embedding
+from utils.storage.db_connect import get_users_with_embedding_models, delete_user_by_id
 from utils.capture.camera_manager import CameraError, get_camera_manager, get_public_camera_status
 from utils.common.maintenance import maintenance
 from utils.stereo.stereo_calibration import calibration_session
@@ -336,33 +336,46 @@ def update_authentication_policy():
     authentication_service.record_policy_change(values, request.remote_addr)
     return jsonify(status='success', policy=values, restart_required=True)
 
+@app.get('/api/embedding-model')
+def embedding_model():
+    return jsonify(backend=active_embedding_backend())
+
+
 @app.route('/api/add_user', methods=['POST'])
 def add_user():
     name = request.args.get('name')
+    existing_id = request.args.get('user_id')
     try:
+        if existing_id is not None:
+            user_id = int(existing_id)
+            if user_id <= 0 or name is not None or active_embedding_backend() != 'sface':
+                raise ValueError('Укажите ID существующего пользователя для SFace')
+        else:
+            user_id = None
+            if not name or not name.strip() or len(name.strip()) > 255:
+                raise ValueError('Укажите имя пользователя (до 255 символов)')
         with maintenance.recognition():
             embeddings = create_embeddings_from_camera()
-    except RuntimeError as error:
+            if embeddings is None or len(embeddings) != 1:
+                return jsonify(status='error', message='Требуется ровно одно лицо'), 422
+            register_active_embedding(embeddings[0], username=name.strip() if name else None,
+                                      user_id=user_id)
+    except (ValueError, RuntimeError) as error:
         return jsonify(status='error', message=str(error)), 409
-        
-    if embeddings:
-        if len(embeddings) > 0:
-            embeddings_id = save_embedding(embeddings[0])
-            add_new_user_with_embedding(name, embeddings_id)
-        else:
-            return jsonify({'status': 'not success', 'message': 'error'})
-    else:
-        return jsonify({'status': 'not success', 'message': 'error'})
-    
-    return jsonify({'status': 'success', 'message': 'User added'})
+    except Exception as error:
+        log_error(f'Ошибка регистрации шаблона: {error}')
+        return jsonify(status='error', message='Не удалось сохранить шаблон'), 500
+    return jsonify(status='success', message='Биометрический шаблон зарегистрирован',
+                   backend=active_embedding_backend())
+
 
 @app.route('/api/get_users', methods=['GET'])
 def get_users():
     try:
-        users = get_all_users()
-        return jsonify(users)
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        return jsonify(get_users_with_embedding_models())
+    except Exception as error:
+        log_error(f'Ошибка получения списка пользователей: {error}')
+        return jsonify(status='error', message='Не удалось получить список пользователей'), 500
 
 
 @app.route('/api/delete_user/<int:user_id>', methods=['DELETE'])
