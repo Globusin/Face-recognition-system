@@ -315,9 +315,12 @@
                                     label="Углы доски на двух кадрах соответствуют друг другу" />
                                 <v-checkbox v-model="stationaryConfirmed" hide-details :disabled="busy"
                                     label="Доска неподвижно закреплена на время серии" />
+                                <v-select v-model="boardPosition" :items="boardPositions" label="Положение доски"
+                                    hide-details :disabled="busy" />
+                                <p class="text-body-2">Серия из 10 пар в одном неподвижном положении. Для сравнения переместите доску, закрепите её и снимите новую исходную пару.</p>
                                 <v-btn class="quality-button" prepend-icon="mdi-chart-timeline-variant" :loading="measuringQuality"
                                     :disabled="busy || !pairReady || !orientationConfirmed || !mountingConfirmed || !stationaryConfirmed || !calibrationId"
-                                    @click="measureQuality">Измерить плоскостность и шум глубины</v-btn>
+                                    @click="measureQuality">Измерить плоскостность, шум и вертикальные ошибки</v-btn>
                                 <template v-if="quality">
                                     <v-chip variant="outlined">{{ quality.frames }} пар · {{ quality.elapsed_seconds.toFixed(1) }} с</v-chip>
                                     <div class="calibration-metrics">
@@ -325,7 +328,30 @@
                                             <span class="text-body-2">{{ metric.label }}</span><strong>{{ metric.value }} мм</strong>
                                         </div>
                                     </div>
+                                    <div class="calibration-metrics">
+                                        <div v-for="metric in qualityVerticalMetrics" :key="metric.label">
+                                            <span class="text-body-2">{{ metric.label }}</span><br><strong>{{ metric.value }} px</strong>
+                                        </div>
+                                    </div>
                                     <span class="text-body-2">Отчёт: {{ qualityReportId }}</span>
+                                </template>
+                                <template v-if="boardSeries.length">
+                                    <strong>Сравнение положений доски</strong>
+                                    <div style="overflow-x: auto">
+                                        <v-table density="compact">
+                                            <thead><tr><th>Положение</th><th>Пар</th><th>Средняя |e|, px</th><th>Макс., px</th><th>Медиана e, px</th><th>RMS остатка, px</th></tr></thead>
+                                            <tbody><tr v-for="entry in boardSeries" :key="entry.report_id">
+                                                <td>{{ boardPositions.find(p => p.value === entry.report.position)?.title || entry.report.position }}</td>
+                                                <td>{{ entry.quality.frames }}</td>
+                                                <td>{{ entry.quality.vertical_mean_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_max_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_signed_median_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_residual_rms_px.toFixed(2) }}</td>
+                                            </tr></tbody>
+                                        </v-table>
+                                    </div>
+                                    <v-btn variant="outlined" prepend-icon="mdi-download" @click="exportBoardSeries">Скачать серии JSON</v-btn>
+                                    <p class="text-body-2">Серии не заменяют три независимые проверки для подтверждения. Скачайте отчёт до перезагрузки страницы.</p>
                                 </template>
                             </div>
                         </v-expansion-panel-text>
@@ -509,6 +535,9 @@ export default {
             token: '', authorized: false, busy: false, calculating: false, error: '',
             verificationMode: false, showExtraPairs: false,
             stationaryConfirmed: false, measuringQuality: false, quality: null, qualityReportId: '',
+            boardPosition: 'center', boardSeries: [],
+            boardPositions: [{ title: 'Центр', value: 'center' }, { title: 'Слева', value: 'left' },
+                { title: 'Справа', value: 'right' }, { title: 'Сверху', value: 'top' }, { title: 'Снизу', value: 'bottom' }],
             reviewConfirmed: false, independentChecks: [],
             motionConfirmed: false, timingConfirmed: false, checkTiming: false, measuringTiming: false, timingResult: null,
             faceConsent: false, measuringFace: false, faceResult: null, faceDistance: 60,
@@ -538,6 +567,7 @@ export default {
             this.independentChecks = [];
             this.geometry = null;
             this.geometryReport = null;
+            this.boardSeries = [];
             this.reviewConfirmed = false;
             this.timingResult = null;
             this.timingConfirmed = false;
@@ -625,6 +655,17 @@ export default {
                 ['RMS остатка относительно медианы', 'vertical_residual_rms_px', 'px']]
                 .filter(([, key]) => this.geometry[key] != null)
                 .map(([label, key, unit]) => ({ label, value: `${Number(this.geometry[key]).toFixed(2)} ${unit}` }));
+        },
+        qualityVerticalMetrics() {
+            if (!this.quality) return [];
+            return [['Средняя абсолютная ошибка', 'vertical_mean_px'],
+                ['Максимальная ошибка', 'vertical_max_px'],
+                ['Среднее знаковое смещение', 'vertical_signed_mean_px'],
+                ['Медианное знаковое смещение', 'vertical_signed_median_px'],
+                ['СКО смещения между парами', 'vertical_bias_std_px'],
+                ['RMS остатка', 'vertical_residual_rms_px']]
+                .filter(([, key]) => this.quality[key] != null)
+                .map(([label, key]) => ({ label, value: Number(this.quality[key]).toFixed(3) }));
         },
         qualityMetrics() {
             if (!this.quality) return [];
@@ -755,10 +796,17 @@ export default {
             const data = await this.request('quality', { session_id: this.state.session_id,
                 observation_id: this.observation?.observation_id, calibration_id: this.calibrationId,
                 orientation_confirmed: this.orientationConfirmed, mounting_confirmed: this.mountingConfirmed,
-                stationary: this.stationaryConfirmed });
+                stationary: this.stationaryConfirmed, position: this.boardPosition });
             this.clearObservation();
-            if (data) { this.quality = data.quality; this.qualityReportId = data.report_id; }
+            if (data) {
+                this.quality = data.quality; this.qualityReportId = data.report_id;
+                if (data.report) this.boardSeries.push(data);
+            }
             this.measuringQuality = false;
+        },
+        exportBoardSeries() {
+            this.downloadBoardReport(JSON.stringify(this.boardSeries, null, 2),
+                'board_series_' + this.calibrationId + '.json', 'application/json');
         },
         boardErrorStyle(value, maximum) {
             const strength = maximum > 0 ? Math.min(1, Math.abs(value) / maximum) : 0;
@@ -919,6 +967,7 @@ export default {
             }
         },
         async start(verification = false) {
+            this.boardSeries = [];
             const target = this.calibrationId;
             const data = await this.request('start', { mounting_confirmed: this.mountingConfirmed, square_mm: this.squareMm });
             if (data) {

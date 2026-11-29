@@ -18,7 +18,9 @@ from utils.common.config_loader import load_config
 from utils.common.maintenance import maintenance
 from utils.common.logger import log_info
 from utils.paths import PROJECT_ROOT
-from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability, measure_vertical_errors
+from utils.stereo.calibration_quality import (
+    measure_planarity, measure_depth_stability, measure_vertical_errors, summarize_vertical_series,
+)
 from utils.common.timing import record_duration, summarize_durations
 
 
@@ -757,10 +759,13 @@ class CalibrationSession:
             log_info(f'Калибровка {calibration_id}: подтверждена по {len(checks)} независимым парам')
             return self.status()
 
-    def measure_quality(self, session_id, observation_id, calibration_id, confirmed, mounting_confirmed, stationary):
+    def measure_quality(self, session_id, observation_id, calibration_id, confirmed, mounting_confirmed, stationary,
+                        position='unspecified'):
         with self.lock:
             if stationary is not True:
                 raise ValueError('Подтвердите, что доска закреплена неподвижно')
+            if position not in ('unspecified', 'center', 'left', 'right', 'top', 'bottom'):
+                raise ValueError('Выберите положение доски')
 
             self.verify_observation(session_id, observation_id, calibration_id, confirmed, mounting_confirmed)
             reference = self.observation
@@ -770,9 +775,13 @@ class CalibrationSession:
             point_series = []
             frames = []
             started = time.perf_counter()
-            report = dict(version=1, session_id=session_id, calibration_id=calibration_id,
+            report = dict(version=2, session_id=session_id, calibration_id=calibration_id,
                           created_at=datetime.now(timezone.utc).isoformat(), square_mm=self.square_mm,
                           calibration_created_at=metadata.get('created_at'), cameras=self.signature,
+                          position=position, reference_observation_id=observation_id,
+                          reference_center_px=np.asarray(reference['corners']['primary']).reshape(49, 2).mean(axis=0).tolist(),
+                          timestamp_source='read_complete_monotonic', timing_verified=False,
+                          calibration_validation_fingerprint=metadata.get('validation', {}).get('fingerprint'),
                           image_size=list(self.image_size),
                           requested_frames=10, interval_seconds=0.3, movement_limit_px=5,
                           status='not_measurable', frames=frames)
@@ -798,16 +807,18 @@ class CalibrationSession:
                         if shift.max() > 5:
                             raise ValueError('Доска сдвинулась или изменился порядок углов, повторите серию')
 
-                    xyz, _ = triangulate_board(observation['corners']['primary'], observation['corners']['secondary'], arrays)
+                    xyz, rectified = triangulate_board(observation['corners']['primary'], observation['corners']['secondary'], arrays)
+                    vertical = measure_vertical_errors(*rectified)
                     point_series.append(xyz)
                     frames.append(dict(primary_sequence=sequences[0], secondary_sequence=sequences[1],
                                        primary_timestamp_ns=observation['pair'].primary.timestamp_ns,
                                        secondary_timestamp_ns=observation['pair'].secondary.timestamp_ns,
-                                       delta_ms=observation['pair'].delta_ms, **measure_planarity(xyz)))
+                                       delta_ms=observation['pair'].delta_ms, **measure_planarity(xyz), **vertical))
 
                 if time.perf_counter() - started > 25:
                     raise ValueError('Серия не завершилась за 25 секунд')
                 quality = measure_depth_stability(point_series)
+                quality.update(summarize_vertical_series(frames))
                 quality.update(plane_mean_mm=float(np.mean([f['plane_mean_mm'] for f in frames])),
                                plane_rms_mm=float(np.sqrt(np.mean([f['plane_rms_mm'] ** 2 for f in frames]))),
                                plane_max_mm=max(f['plane_max_mm'] for f in frames),
@@ -828,7 +839,7 @@ class CalibrationSession:
                 report_id = uuid.uuid4().hex
                 write_json(folder / f'{report_id}.json', report)
 
-            return dict(quality=quality, report_id=report_id, status='measured')
+            return dict(quality=quality, report_id=report_id, status='measured', report=report)
 
     def measure_timing(self, session_id, calibration_id, mounting_confirmed, motion_confirmed, rotation):
         from utils.stereo.stereo_timing import estimate_timing, rectified_points, exposure_settings

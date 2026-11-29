@@ -57,3 +57,20 @@ def measure_vertical_errors(primary, secondary):
                 signed_vertical_errors_px=signed.tolist(),
                 vertical_residuals_px=residual.tolist(),
                 rectified_points={'primary': primary.tolist(), 'secondary': secondary.tolist()})
+
+
+def summarize_vertical_series(frames):
+    """Агрегирование исходных ошибок; повторные кадры не независимые позиции."""
+    signed = np.asarray([frame['signed_vertical_errors_px'] for frame in frames], dtype=np.float64)
+    if signed.ndim != 2 or signed.shape[1] != 49 or len(signed) < 3 or not np.isfinite(signed).all():
+        raise ValueError('Нужно не менее трёх наборов ошибок 49 углов')
+    offsets = np.median(signed, axis=1)
+    residual = signed - offsets[:, None]
+    return dict(vertical_mean_px=float(np.mean(np.abs(signed))),
+                vertical_max_px=float(np.max(np.abs(signed))),
+                vertical_signed_mean_px=float(np.mean(signed)),
+                vertical_signed_median_px=float(np.median(signed)),
+                vertical_bias_std_px=float(np.std(offsets, ddof=1)),
+                vertical_residual_rms_px=float(np.sqrt(np.mean(residual ** 2))),
+                vertical_corner_signed_mean_px=np.mean(signed, axis=0).tolist(),
+                vertical_corner_std_px=np.std(signed, axis=0, ddof=1).tolist())

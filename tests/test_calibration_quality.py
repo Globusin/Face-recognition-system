@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability, measure_vertical_errors
+from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability, measure_vertical_errors, summarize_vertical_series
 from utils.stereo.stereo_calibration import CalibrationSession, board_points
 
 
@@ -41,6 +41,15 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(measure_vertical_errors(right, left)['vertical_signed_median_px'], 6)
         with self.assertRaises(ValueError):
             measure_vertical_errors(left[:48], right)
+
+    def test_vertical_series_preserves_bias_and_variation(self):
+        frames = [dict(signed_vertical_errors_px=[value] * 49) for value in (-4, -5, -6)]
+        result = summarize_vertical_series(frames)
+        self.assertEqual(result['vertical_signed_median_px'], -5)
+        self.assertEqual(result['vertical_max_px'], 6)
+        self.assertEqual(result['vertical_bias_std_px'], 1)
+        self.assertEqual(result['vertical_residual_rms_px'], 0)
+        self.assertEqual(result['vertical_corner_signed_mean_px'], [-5] * 49)
 
     def test_depth_noise_is_not_removed_by_plane_fit(self):
         series = [self.points + (0, 0, offset) for offset in (-1, 0, 1)]
@@ -79,13 +88,17 @@ class QualityTests(unittest.TestCase):
                 patch.object(session, 'verify_observation'), \
                 patch.object(session, 'observe', side_effect=observe), \
                 patch('utils.stereo.stereo_calibration.load_calibration', return_value=({}, {})), \
-                patch('utils.stereo.stereo_calibration.triangulate_board', return_value=(self.points, [])), \
+                patch('utils.stereo.stereo_calibration.triangulate_board', return_value=(self.points, [self.points[:, :2], self.points[:, :2] + (0, 4)])), \
                 patch('utils.stereo.stereo_calibration.time.perf_counter',
                       side_effect=iter((0, 26, 27)) if mode == 'timeout' else time.perf_counter), \
                 patch('utils.stereo.stereo_calibration.time.sleep'):
             if mode == 'ok':
                 result = session.measure_quality('test-session', 'snapshot', 'a' * 32, True, True, True)
                 self.assertEqual(result['quality']['frames'], 10)
+                self.assertEqual(result['quality']['vertical_signed_median_px'], -4)
+                self.assertEqual(result['quality']['vertical_max_px'], 4)
+                self.assertEqual(result['quality']['vertical_residual_rms_px'], 0)
+                self.assertEqual(len(result['report']['frames']), 10)
                 self.assertEqual(result['quality']['center_depth_range_mm'], 0)
                 self.assertLess(result['quality']['plane_max_mm'], 1e-9)
             else:
