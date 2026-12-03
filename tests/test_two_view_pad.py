@@ -48,6 +48,47 @@ class StereoFaceTests(unittest.TestCase):
         self.assertLess(result['plane_max_mm'], 1e-8)
         self.assertLess(result['reprojection_max_px'], 1e-8)
 
+    def test_diagnostic_reconstruction_preserves_geometry(self):
+        primary, secondary = self.project()
+        diagnostics = {}
+        baseline = measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS)
+        result = measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS,
+                                       diagnostics, record_points=True)
+        self.assertEqual(result, baseline)
+        geometry = diagnostics['reconstruction_3d']
+        self.assertEqual(geometry['status'], 'geometry_checked')
+        np.testing.assert_allclose(geometry['points_mm'], self.xyz, atol=1e-8)
+        np.testing.assert_allclose(diagnostics['signed_disparity_px'],
+                                   primary[:, 0] - secondary[:, 0], atol=1e-8)
+        plane = geometry['plane']
+        distances = (self.xyz - plane['origin_mm']) @ np.array(plane['normal'])
+        np.testing.assert_allclose(geometry['signed_plane_distances_mm'], distances, atol=1e-8)
+        json.dumps(diagnostics, allow_nan=False)
+        ordinary = {}
+        measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS, ordinary)
+        self.assertNotIn('reconstruction_3d', ordinary)
+
+    def test_diagnostic_disparity_available_when_vertical_gate_rejects(self):
+        primary, secondary = self.project()
+        secondary[0, 1] += 20
+        diagnostics = {}
+        with self.assertRaises(ValueError):
+            measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS,
+                                  diagnostics, record_points=True)
+        self.assertEqual(len(diagnostics['signed_disparity_px']), 31)
+        self.assertNotIn('reconstruction_3d', diagnostics)
+
+    def test_diagnostic_reprojection_failure_is_not_verified(self):
+        primary, secondary = self.project()
+        secondary[:, 1] += 6
+        diagnostics = {}
+        with self.assertRaisesRegex(ValueError, 'репроекции'):
+            measure_face_geometry(primary, secondary, self.arrays,
+                                  dict(DEFAULT_LIMITS, max_reprojection_px=1),
+                                  diagnostics, record_points=True)
+        self.assertEqual(diagnostics['reconstruction_3d']['status'], 'triangulated_unverified')
+        self.assertNotIn('plane', diagnostics['reconstruction_3d'])
+
     def test_wait_skips_bad_pairs_and_preserves_strict_limit(self):
         now = time.monotonic_ns()
         def pair(number, delta):

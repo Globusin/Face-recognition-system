@@ -1074,7 +1074,7 @@ class CalibrationSession:
                               secondary_timestamp_ns=pair.secondary.timestamp_ns)
                 result = inspect_pair(pair, arrays, metadata['image_size'], limits,
                                       temporal_context=temporal, static_diagnostic=not check_timing,
-                                      dense_depth=dense_depth)
+                                      dense_depth=dense_depth, record_points=True)
                 if temporal is not None:
                     report['timing_report_id'] = temporal['profile']['report_id']
                     from utils.stereo.stereo_timing import exposure_settings
