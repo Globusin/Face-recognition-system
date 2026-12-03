@@ -196,7 +196,7 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, 
                        basis_u=directions[0].tolist(), basis_v=directions[1].tolist()),
             signed_plane_distances_mm=signed_distances.tolist())
     eye_indices = np.arange(19, 31)
-    nose_indices = np.arange(14, 19)
+    nose_indices = np.arange(11, 14) # Были 15-19 точки носа
     nose_eye_difference = abs(signed_distances[nose_indices].mean()
                               - signed_distances[eye_indices].mean())
     return dict(points=len(xyz), mean_depth_mm=float(xyz[:, 2].mean()),
