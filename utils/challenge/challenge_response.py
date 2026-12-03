@@ -39,6 +39,15 @@ def challenge_settings(config):
         raise ValueError('Неверные пороги поворота головы')
     if settings['action_timeout'] > 15 or settings['baseline_timeout'] > 15:
         raise ValueError('Ожидание одного этапа не должно превышать 15 секунд')
+    settings['processing_mode'] = config.get('processing_mode', 'realtime')
+    settings['capture_seconds'] = config.get('capture_seconds', 3.0)
+    if settings['processing_mode'] not in ('realtime', 'buffered'):
+        raise ValueError('Неизвестный режим обработки заданий')
+    duration = settings['capture_seconds']
+    if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+            or not np.isfinite(duration) or not 1 <= duration <= 4
+            or duration >= settings['action_timeout']):
+        raise ValueError('Запись должна длиться от 1 до 4 секунд и укладываться в action_timeout')
     return settings
 
 
