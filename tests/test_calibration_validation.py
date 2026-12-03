@@ -43,12 +43,13 @@ class CalibrationValidationTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def record(self, number, offset=None, error_percent=0.5):
+    def record(self, number, offset=None, error_percent=0.5, vertical_max=1.0):
         corners = np.indices((7, 7)).reshape(2, -1).T.reshape(49, 1, 2).astype(float)
         corners += number * 20 if offset is None else offset
         self.session.observation = dict(id=f'{number:032x}', created=time.monotonic(),
             corners={'primary': corners, 'secondary': corners.copy()})
-        geometry = dict(mean_error_percent=error_percent, vertical_max_px=1.0, plane_rms_mm=0.5,
+        geometry = dict(mean_error_percent=error_percent, vertical_max_px=vertical_max, plane_rms_mm=0.5,
+                        vertical_signed_median_px=-vertical_max, vertical_residual_rms_px=0.0,
                         mean_error_mm=0.1, max_error_mm=0.3)
         with patch('utils.stereo.stereo_calibration.measure_board_geometry', return_value=geometry):
             return self.session.verify_observation(self.session.session_id, f'{number:032x}',
@@ -87,6 +88,13 @@ class CalibrationValidationTests(unittest.TestCase):
         for number in range(1, 4):
             self.record(number, error_percent=6.29)
         with self.assertRaisesRegex(ValueError, 'ошибка размера клетки'):
+            self.confirm()
+        self.assertEqual(json.loads((self.folder / 'metadata.json').read_text())['status'], 'requires_review')
+
+    def test_systematic_offset_does_not_override_vertical_limit(self):
+        for number in range(1, 4):
+            self.record(number, vertical_max=4.0)
+        with self.assertRaisesRegex(ValueError, 'Расхождение углов'):
             self.confirm()
         self.assertEqual(json.loads((self.folder / 'metadata.json').read_text())['status'], 'requires_review')
 

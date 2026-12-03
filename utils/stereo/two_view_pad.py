@@ -141,6 +141,7 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, 
                             'secondary': np.asarray(secondary).tolist()},
                 rectified_points={'primary': rectified[0].tolist(),
                                   'secondary': rectified[1].tolist()},
+                signed_disparity_px=(rectified[0][:, 0] - rectified[1][:, 0]).tolist(),
             )
     if vertical.max() > limits['max_vertical_px']:
         raise ValueError(f'Точка №{worst_index + 1} ({point_name}): '
@@ -157,6 +158,11 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, 
     if (not np.isfinite(xyz).all() or np.any(xyz[:, 2] < limits['min_depth_mm'])
             or np.any(xyz[:, 2] > limits['max_depth_mm'])):
         raise ValueError('Глубина лица вне диапазона измерений')
+
+    if diagnostics is not None and record_points:
+        diagnostics['reconstruction_3d'] = dict(
+            units='mm', coordinate_system='rectified_primary_camera',
+            points_mm=xyz.tolist(), status='triangulated_unverified')
 
     reprojection = []
     for matrix, expected in zip((arrays['P1'], arrays['P2']), rectified):
@@ -182,8 +188,15 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, 
     # SVD подбирает плоскость с наименьшей суммой квадратов расстояний
     signed_distances = centered @ directions[-1]
     distances = np.abs(signed_distances)
+    if diagnostics is not None and record_points:
+        diagnostics['reconstruction_3d'].update(
+            status='geometry_checked',
+            plane=dict(origin_mm=xyz.mean(axis=0).tolist(),
+                       normal=directions[-1].tolist(),
+                       basis_u=directions[0].tolist(), basis_v=directions[1].tolist()),
+            signed_plane_distances_mm=signed_distances.tolist())
     eye_indices = np.arange(19, 31)
-    nose_indices = np.arange(14, 19)
+    nose_indices = np.arange(11, 14) # Были 15-19 точки носа
     nose_eye_difference = abs(signed_distances[nose_indices].mean()
                               - signed_distances[eye_indices].mean())
     return dict(points=len(xyz), mean_depth_mm=float(xyz[:, 2].mean()),
@@ -195,7 +208,8 @@ def measure_face_geometry(primary, secondary, arrays, limits, diagnostics=None, 
                 reprojection_max_px=float(max(reprojection)))
 
 
-def inspect_pair(pair, arrays, image_size, limits, temporal_context=None, *, static_diagnostic=False, dense_depth=False):
+def inspect_pair(pair, arrays, image_size, limits, temporal_context=None, *, static_diagnostic=False, dense_depth=False,
+                 record_points=False):
     """Одна программно согласованная пара, без повторного использования кадров"""
     started = time.perf_counter()
     images = {role: getattr(pair, role).image for role in ('primary', 'secondary')}
@@ -225,7 +239,8 @@ def inspect_pair(pair, arrays, image_size, limits, temporal_context=None, *, sta
             raise ValueError('Размер кадров не соответствует калибровке')
 
         points = {role: extract_face_points(image) for role, image in images.items()}
-        metrics = measure_face_geometry(points['primary'], points['secondary'], arrays, limits, diagnostics)
+        metrics = measure_face_geometry(points['primary'], points['secondary'], arrays, limits, diagnostics,
+                                        record_points=record_points)
         # Неисправный профиль времени не исправится новым положением лица
         retryable_failure = False
         if temporal_context is None and not static_diagnostic:

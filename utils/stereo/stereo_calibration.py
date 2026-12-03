@@ -18,7 +18,10 @@ from utils.common.config_loader import load_config
 from utils.common.maintenance import maintenance
 from utils.common.logger import log_info
 from utils.paths import PROJECT_ROOT
-from utils.stereo.calibration_quality import measure_planarity, measure_depth_stability
+from utils.stereo.calibration_quality import (
+    measure_planarity, measure_depth_stability, measure_vertical_errors, summarize_vertical_series,
+    align_board_corner_order, CORNER_ORDER_MARGIN_PX,
+)
 from utils.common.timing import record_duration, summarize_durations
 
 
@@ -216,13 +219,12 @@ def measure_board_geometry(primary, secondary, arrays, square_mm=SQUARE_MM):
         raise ValueError('Некорректные расстояния после триангуляции')
 
     errors = np.abs(lengths - square_mm)
-    vertical = np.abs(points[0][:, 1] - points[1][:, 1])
+    vertical = measure_vertical_errors(*points)
 
     return dict(expected_mm=square_mm, segments=len(lengths), mean_length_mm=float(lengths.mean()),
                 mean_error_mm=float(errors.mean()), max_error_mm=float(errors.max()),
                 mean_error_percent=float(errors.mean() / square_mm * 100),
-                vertical_mean_px=float(vertical.mean()), vertical_max_px=float(vertical.max()),
-                **measure_planarity(xyz))
+                **vertical, **measure_planarity(xyz))
 
 
 def write_json(path, data):
@@ -304,6 +306,32 @@ def annotated_preview(image, corners):
     if not ok:
         raise ValueError('Не удалось подготовить превью')
     return 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode('ascii')
+
+
+def board_rectified_preview(image, role, arrays, geometry):
+    """Общие горизонтали из основной камеры, углы без сдвига координат."""
+    prefix = {'primary': 'map1', 'secondary': 'map2'}[role]
+    map_x, map_y = arrays[prefix + '_x'], arrays[prefix + '_y']
+    if any(grid.shape != image.shape[:2] or not np.isfinite(grid).all()
+           for grid in (map_x, map_y)):
+        raise ValueError('Некорректные карты ректификации')
+    preview = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR)
+    primary = np.asarray(geometry['rectified_points']['primary'])
+    points = np.asarray(geometry['rectified_points'][role])
+    height, width = preview.shape[:2]
+    # Семь линий через центральный столбец основной доски, одинаковые на двух кадрах.
+    for index in range(3, 49, 7):
+        y = int(round(primary[index, 1]))
+        if 0 <= y < height:
+            cv2.line(preview, (0, y), (width - 1, y), (0, 255, 0), 1)
+    for index, point in enumerate(points):
+        x, y = map(int, np.rint(point))
+        if not (0 <= x < width and 0 <= y < height):
+            continue
+        cv2.circle(preview, (x, y), 5, (0, 140, 255) if role == 'secondary' else (255, 220, 0), 2)
+        cv2.putText(preview, str(index + 1), (x + 6, y - 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, .45, (255, 255, 255), 1, cv2.LINE_AA)
+    return annotated_preview(preview, None)
 
 
 def camera_signature(manager):
@@ -609,10 +637,7 @@ class CalibrationSession:
                            for grid in (map_x, map_y)):
                         raise ValueError('Некорректные карты ректификации')
 
-                    image = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR)
-                    for y in range(0, image.shape[0], 40):
-                        cv2.line(image, (0, y), (image.shape[1] - 1, y), (0, 255, 0), 1)
-                    previews[role] = annotated_preview(image, None)
+                    previews[role] = board_rectified_preview(image, role, arrays, geometry)
 
             return dict(session_id=session_id, pair_index=index, pair_indices=indices,
                         delta_ms=samples[index - 1].get('delta_ms'), previews=previews, geometry=geometry)
@@ -650,6 +675,15 @@ class CalibrationSession:
             geometry = measure_board_geometry(observation['corners']['primary'], observation['corners']['secondary'],
                                               arrays, self.square_mm)
 
+            previews = {}
+            preview_error = None
+            if 'images' in observation and 'rectified_points' in geometry:
+                try:
+                    previews = {role: board_rectified_preview(image, role, arrays, geometry)
+                                for role, image in observation['images'].items()}
+                except (ValueError, KeyError, cv2.error) as error:
+                    preview_error = str(error)
+
             # Проверки внутри исходной сессии не служат независимым подтверждением
             check_id = None
             if session_id != calibration_id:
@@ -665,7 +699,8 @@ class CalibrationSession:
             log_info(f'Проверка геометрии: средняя ошибка {geometry["mean_error_mm"]:.3f} мм, '
                      f'максимальная {geometry["max_error_mm"]:.3f} мм, параметры не изменены')
             return dict(geometry=geometry, calibration_id=calibration_id, observation_id=observation_id,
-                        independent_check_id=check_id)
+                        independent_check_id=check_id, previews=previews, preview_error=preview_error,
+                        delta_ms=getattr(observation.get('pair'), 'delta_ms', None))
 
     def validate(self, session_id, calibration_id, mounting_confirmed, review_confirmed):
         with self.lock:
@@ -725,10 +760,13 @@ class CalibrationSession:
             log_info(f'Калибровка {calibration_id}: подтверждена по {len(checks)} независимым парам')
             return self.status()
 
-    def measure_quality(self, session_id, observation_id, calibration_id, confirmed, mounting_confirmed, stationary):
+    def measure_quality(self, session_id, observation_id, calibration_id, confirmed, mounting_confirmed, stationary,
+                        position='unspecified'):
         with self.lock:
             if stationary is not True:
                 raise ValueError('Подтвердите, что доска закреплена неподвижно')
+            if position not in ('unspecified', 'center', 'left', 'right', 'top', 'bottom'):
+                raise ValueError('Выберите положение доски')
 
             self.verify_observation(session_id, observation_id, calibration_id, confirmed, mounting_confirmed)
             reference = self.observation
@@ -737,13 +775,20 @@ class CalibrationSession:
             last_sequences = (reference['pair'].primary.sequence, reference['pair'].secondary.sequence)
             point_series = []
             frames = []
+            order_checks = []
             started = time.perf_counter()
-            report = dict(version=1, session_id=session_id, calibration_id=calibration_id,
+            report = dict(version=3, session_id=session_id, calibration_id=calibration_id,
                           created_at=datetime.now(timezone.utc).isoformat(), square_mm=self.square_mm,
                           calibration_created_at=metadata.get('created_at'), cameras=self.signature,
+                          position=position, reference_observation_id=observation_id,
+                          reference_center_px=np.asarray(reference['corners']['primary']).reshape(49, 2).mean(axis=0).tolist(),
+                          timestamp_source='read_complete_monotonic', timing_verified=False,
+                          calibration_validation_fingerprint=metadata.get('validation', {}).get('fingerprint'),
                           image_size=list(self.image_size),
                           requested_frames=10, interval_seconds=0.3, movement_limit_px=5,
-                          status='not_measurable', frames=frames)
+                          status='not_measurable', frames=frames,
+                          corner_order_checks=order_checks,
+                          corner_order_margin_px=CORNER_ORDER_MARGIN_PX)
 
             try:
                 for _ in range(10):
@@ -758,24 +803,52 @@ class CalibrationSession:
                         raise ValueError('Повторный или устаревший кадр в серии')
                     last_sequences = sequences
 
+                    # Сохраняем диагностику и для отклонённой пары, до триангуляции.
+                    order_check = dict(primary_sequence=sequences[0], secondary_sequence=sequences[1],
+                                       cameras={}, status='rejected')
+                    order_checks.append(order_check)
+                    aligned = {}
                     for role in ('primary', 'secondary'):
                         corners = observation['corners'][role]
                         if corners is None:
-                            raise ValueError('Доска потеряна, повторите серию')
-                        shift = np.linalg.norm(corners - reference['corners'][role], axis=2)
-                        if shift.max() > 5:
-                            raise ValueError('Доска сдвинулась или изменился порядок углов, повторите серию')
+                            order_check['cameras'][role] = dict(status='board_missing')
+                            raise ValueError(f'{role}: доска потеряна, повторите серию')
+                        try:
+                            aligned[role], diagnostics = align_board_corner_order(
+                                corners, reference['corners'][role])
+                        except ValueError as error:
+                            order_check['cameras'][role] = dict(status='invalid_corners', reason=str(error))
+                            raise
+                        diagnostics['status'] = 'aligned'
+                        order_check['cameras'][role] = diagnostics
+                        if diagnostics['ambiguous']:
+                            diagnostics['status'] = 'ambiguous'
+                            raise ValueError(f'{role}: неоднозначный порядок углов '
+                                             f'(отрыв RMS {diagnostics["order_margin_px"]:.2f} px), повторите серию')
+                        if diagnostics['max_shift_px'] > report['movement_limit_px']:
+                            diagnostics['status'] = 'shift_exceeded'
+                            raise ValueError(f'{role}: угол №{diagnostics["worst_corner_number"]}, '
+                                             f'смещение {diagnostics["max_shift_px"]:.2f} px '
+                                             f'после поворота сетки на {diagnostics["rotation_degrees"]}°; '
+                                             f'предел {report["movement_limit_px"]} px, повторите серию')
+                        if diagnostics['rotation_degrees']:
+                            log_info(f'Порядок углов {role}: поворот сетки '
+                                     f'{diagnostics["rotation_degrees"]}°, '
+                                     f'максимальное смещение {diagnostics["max_shift_px"]:.2f} px')
+                    order_check['status'] = 'accepted'
 
-                    xyz, _ = triangulate_board(observation['corners']['primary'], observation['corners']['secondary'], arrays)
+                    xyz, rectified = triangulate_board(aligned['primary'], aligned['secondary'], arrays)
+                    vertical = measure_vertical_errors(*rectified)
                     point_series.append(xyz)
                     frames.append(dict(primary_sequence=sequences[0], secondary_sequence=sequences[1],
                                        primary_timestamp_ns=observation['pair'].primary.timestamp_ns,
                                        secondary_timestamp_ns=observation['pair'].secondary.timestamp_ns,
-                                       delta_ms=observation['pair'].delta_ms, **measure_planarity(xyz)))
+                                       delta_ms=observation['pair'].delta_ms, **measure_planarity(xyz), **vertical))
 
                 if time.perf_counter() - started > 25:
                     raise ValueError('Серия не завершилась за 25 секунд')
                 quality = measure_depth_stability(point_series)
+                quality.update(summarize_vertical_series(frames))
                 quality.update(plane_mean_mm=float(np.mean([f['plane_mean_mm'] for f in frames])),
                                plane_rms_mm=float(np.sqrt(np.mean([f['plane_rms_mm'] ** 2 for f in frames]))),
                                plane_max_mm=max(f['plane_max_mm'] for f in frames),
@@ -796,7 +869,7 @@ class CalibrationSession:
                 report_id = uuid.uuid4().hex
                 write_json(folder / f'{report_id}.json', report)
 
-            return dict(quality=quality, report_id=report_id, status='measured')
+            return dict(quality=quality, report_id=report_id, status='measured', report=report)
 
     def measure_timing(self, session_id, calibration_id, mounting_confirmed, motion_confirmed, rotation):
         from utils.stereo.stereo_timing import estimate_timing, rectified_points, exposure_settings
@@ -1001,7 +1074,7 @@ class CalibrationSession:
                               secondary_timestamp_ns=pair.secondary.timestamp_ns)
                 result = inspect_pair(pair, arrays, metadata['image_size'], limits,
                                       temporal_context=temporal, static_diagnostic=not check_timing,
-                                      dense_depth=dense_depth)
+                                      dense_depth=dense_depth, record_points=True)
                 if temporal is not None:
                     report['timing_report_id'] = temporal['profile']['report_id']
                     from utils.stereo.stereo_timing import exposure_settings

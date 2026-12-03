@@ -65,7 +65,7 @@ stereo_liveness:
   result_timeout_s: 1.5      # ожидание результата рабочего потока при required
   calibration_id: null       # Каталог в stereo_calibration.output_dir
   mounting_confirmed: false  # Требуется для загрузки сохранённой калибровки
-  dense_depth: false         # StereoSGBM тяжелее, включать вручную
+  dense_depth: false         # Устаревший параметр: Monitor всегда без StereoSGBM
   classifier:
     min_points: 25
     max_reprojection_px: 4.0
@@ -73,9 +73,10 @@ stereo_liveness:
     flat_plane_rms_mm: 1.5   # Ниже этого рельеф считается плоским
     flat_nose_eye_mm: 1.0
     live_plane_rms_mm: 2.0   # Выше этого рельеф похож на объёмное лицо
-    live_nose_eye_mm: 3.0
+    live_nose_eye_mm: 8.0    # Предварительный порог, требует независимой проверки
     max_plane_rms_mm: 12.0   # Слишком большой рельеф не считается лицом
     max_nose_eye_mm: 22.0
+    # Устаревшие параметры, сохранены для совместимости; не влияют на вердикт
     min_valid_fraction: 0.25
     min_valid_pixels: 100
 

@@ -169,7 +169,8 @@ def calibration_action(action):
     if action == 'quality':
         return jsonify(calibration_session.measure_quality(
             data.get('session_id'), data.get('observation_id'), data.get('calibration_id'),
-            data.get('orientation_confirmed'), data.get('mounting_confirmed'), data.get('stationary')))
+            data.get('orientation_confirmed'), data.get('mounting_confirmed'), data.get('stationary'),
+            data.get('position', 'unspecified')))
     if action == 'face':
         response = jsonify(calibration_session.measure_face(
             data.get('session_id'), data.get('calibration_id'), data.get('mounting_confirmed'),
