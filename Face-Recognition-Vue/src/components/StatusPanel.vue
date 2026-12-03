@@ -8,13 +8,13 @@
             <v-icon :icon="entryIcon" :color="entryColor" size="64" />
             <h2>{{ entryTitle }}</h2>
             <p>{{ entryHint }}</p>
-            <v-progress-linear v-if="!unavailable && ['TRACKING', 'EVALUATING'].includes(auth.state)"
+            <v-progress-linear v-if="!unavailable && !auth.registration?.active && ['TRACKING', 'EVALUATING'].includes(auth.state)"
                 indeterminate color="primary" class="mt-5" />
-            <div v-if="!unavailable && auth.state === 'CHALLENGE' && seconds !== null" class="entry-time">
+            <div v-if="!unavailable && !auth.registration?.active && auth.state === 'CHALLENGE' && seconds !== null" class="entry-time">
                 Осталось {{ seconds }} с
             </div>
         </v-card>
-        <p class="entry-note">Проверка начинается автоматически. Нажимать ничего не нужно.</p>
+        <p class="entry-note">{{ auth.registration?.active ? "Мониторинг временно приостановлен." : "Проверка начинается автоматически. Нажимать ничего не нужно." }}</p>
     </section>
 </template>
 
@@ -49,6 +49,7 @@ export default {
         entryTitle() {
             if (!this.loaded && !this.unavailable) return 'Подключение…';
             if (this.unavailable || this.auth.state === 'ERROR') return 'Система недоступна';
+            if (this.auth.registration?.active) return this.auth.registration.message;
             if (this.auth.state === 'GRANTED' && !this.auth.door_open) return 'Проверка завершена';
             if (this.auth.state === 'CHALLENGE') return this.challengeText || 'Следуйте указаниям';
             return ({ IDLE: 'Готово к проходу', TRACKING: 'Смотрим на камеру', EVALUATING: 'Идёт проверка', GRANTED: 'Доступ разрешён', DENIED: 'Доступ не разрешён', COOLDOWN: 'Подождите' })[this.auth.state] || 'Ожидание';
@@ -56,14 +57,17 @@ export default {
         entryHint() {
             if (!this.loaded && !this.unavailable) return 'Получаем состояние устройства.';
             if (this.unavailable || this.auth.state === 'ERROR') return 'Обратитесь к администратору, если связь не восстановится.';
+            if (this.auth.registration?.active) return 'Регистрация пользователя';
             if (this.auth.state === 'GRANTED' && !this.auth.door_open) return 'Дождитесь следующей попытки.';
             return ({ IDLE: 'Подойдите к камере и смотрите прямо.', TRACKING: 'Держите лицо в кадре.', EVALUATING: 'Не отходите от камеры.', CHALLENGE: 'Выполните действие, затем смотрите прямо.', GRANTED: 'Можно проходить.', DENIED: 'Попробуйте ещё раз после завершения попытки.', COOLDOWN: 'Система готовится к следующей попытке.' })[this.auth.state] || 'Следуйте указаниям на устройстве.';
         },
         entryColor() {
+            if (!this.unavailable && this.auth.registration?.active) return 'primary';
             if (this.unavailable || ['ERROR', 'DENIED'].includes(this.auth.state)) return 'error';
             return this.auth.state === 'GRANTED' ? 'success' : 'primary';
         },
         entryIcon() {
+            if (!this.unavailable && this.auth.registration?.active) return 'mdi-camera-outline';
             if (this.unavailable || this.auth.state === 'ERROR') return 'mdi-alert-circle-outline';
             return ({ GRANTED: 'mdi-check-circle-outline', DENIED: 'mdi-close-circle-outline', CHALLENGE: 'mdi-face-recognition', COOLDOWN: 'mdi-clock-outline' })[this.auth.state] || 'mdi-face-recognition';
         },

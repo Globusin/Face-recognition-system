@@ -24,6 +24,7 @@ class DisplayState(Enum):
     ACCESS_DENIED = "access_denied"
     ERROR = "error"
     CALIBRATING = "calibrating"
+    REGISTERING = "registering"
     STEREO_MEASURING = "stereo_measuring"
     TIMING_TEST = "timing_test"
 
@@ -71,6 +72,10 @@ STATE_THEMES: Dict[DisplayState, Dict[str, Any]] = {
     DisplayState.STEREO_MEASURING: {
         "title": "СТЕРЕО", "subtitle": "Измерение\nлица",
         "fg": (255, 255, 255), "bg": (20, 40, 20), "accent": (100, 220, 100),
+    },
+    DisplayState.REGISTERING: {
+        "title": "РЕГИСТР.", "subtitle": "Смотрите прямо",
+        "fg": (255, 255, 255), "bg": (0, 30, 70), "accent": (0, 150, 255),
     },
     DisplayState.CALIBRATING: {
         "title": "КАМЕРЫ", "subtitle": "Калибровка",

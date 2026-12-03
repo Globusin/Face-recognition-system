@@ -33,12 +33,13 @@ from utils.stereo.two_view_pad import measurement_limits
 
 def safe_display_state(display, state: DisplayState, detail: str = None) -> None:
     """Обновляет экран, не останавливая монитор при ошибке дисплея"""
-    if maintenance.challenge_running.is_set():
-        return
-    try:
-        display.show_state(state, detail)
-    except Exception as e:
-        log_warning(f"Ошибка обновления TFT дисплея: {e}")
+    with maintenance.display_lock:
+        if maintenance.challenge_running.is_set() or maintenance.registration_running.is_set():
+            return
+        try:
+            display.show_state(state, detail)
+        except Exception as e:
+            log_warning(f"Ошибка обновления TFT дисплея: {e}")
 
 
 def wait_or_stop(stop_event, seconds):
@@ -212,6 +213,9 @@ def run_monitoring(stop_event=None):
                 continue
 
             if maintenance.requested.is_set():
+                if maintenance.registration_running.is_set():
+                    wait_or_stop(stop_event, 0.1)
+                    continue
                 state = DisplayState.CALIBRATING
                 if maintenance.stereo_measuring.is_set():
                     state = DisplayState.STEREO_MEASURING

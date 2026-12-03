@@ -137,13 +137,15 @@ def _get_embeddings_from_rgb(image):
     
     return embeddings
 
-def create_embeddings_from_camera():
+def create_embeddings_from_camera(on_captured=None):
     frames = capture_face_frames(1, frame_delay=0)
     if not frames:
         log_error("Не удалось получить изображение с камеры для создания эмбэддингов")
         return None
 
     image, face_box = frames[0]
+    if on_captured is not None:
+        on_captured()
     return get_embeddings_from_frame(image, face_box)
 
 def save_embedding(embedding):

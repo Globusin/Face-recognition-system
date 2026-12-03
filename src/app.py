@@ -14,6 +14,7 @@ from utils.face.recognition import create_embeddings_from_camera, active_embeddi
 from utils.storage.db_connect import get_users_with_embedding_models, delete_user_by_id
 from utils.capture.camera_manager import CameraError, get_camera_manager, get_public_camera_status
 from utils.common.maintenance import maintenance
+from utils.face.registration import registration_progress
 from utils.stereo.stereo_calibration import calibration_session
 from utils.capture.face_detection_preview import face_detection_preview
 from utils.challenge.challenge_session import challenge_session
@@ -279,7 +280,7 @@ def camera_frame(role):
 @app.get('/api/authentication/state')
 def authentication_state():
     """Текущее состояние конвейера без идентификаторов пользователя"""
-    return jsonify(authentication_service.public_snapshot())
+    return jsonify(**authentication_service.public_snapshot(), registration=registration_progress.snapshot())
 
 
 @app.get('/api/authentication/history')
@@ -355,12 +356,18 @@ def add_user():
             user_id = None
             if not name or not name.strip() or len(name.strip()) > 255:
                 raise ValueError('Укажите имя пользователя (до 255 символов)')
-        with maintenance.recognition():
-            embeddings = create_embeddings_from_camera()
-            if embeddings is None or len(embeddings) != 1:
-                return jsonify(status='error', message='Требуется ровно одно лицо'), 422
-            register_active_embedding(embeddings[0], username=name.strip() if name else None,
-                                      user_id=user_id)
+        with registration_progress.paused():
+            success = False
+            try:
+                registration_progress.countdown()
+                embeddings = create_embeddings_from_camera(on_captured=registration_progress.processing)
+                if embeddings is None or len(embeddings) != 1:
+                    return jsonify(status='error', message='Требуется ровно одно лицо'), 422
+                register_active_embedding(embeddings[0], username=name.strip() if name else None,
+                                          user_id=user_id)
+                success = True
+            finally:
+                registration_progress.finish(success)
     except (ValueError, RuntimeError) as error:
         return jsonify(status='error', message=str(error)), 409
     except Exception as error:
