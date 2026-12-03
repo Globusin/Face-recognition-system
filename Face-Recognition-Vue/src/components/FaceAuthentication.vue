@@ -314,7 +314,14 @@ export default {
             return value ? (STEREO_DECISION_LABELS[value] || value) : '';
         },
         challengeText() {
-            const command = this.authState.challenge && this.authState.challenge.command;
+            const challenge = this.authState.challenge;
+            if (!challenge) return '';
+            if (challenge.stage === 'processing') return 'Обработка… Смотрите прямо';
+            if (challenge.stage === 'task_passed') return 'Задание выполнено';
+            const command = challenge.command;
+            if (challenge.stage === 'recording' && command && command !== 'BLINK') {
+                return (COMMAND_LABELS[command] || command) + ' и обратно';
+            }
             return command ? (COMMAND_LABELS[command] || command) : '';
         },
         challengeStageText() {

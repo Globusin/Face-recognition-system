@@ -289,6 +289,14 @@ class ConcurrentFaceObservationSource:
             target=self._run, name='FaceTracking', daemon=True,
         )
 
+    @property
+    def manager(self):
+        return self.source.manager
+
+    @property
+    def min_overlap(self):
+        return self.source.min_overlap
+
     def __enter__(self):
         self._thread.start()
         return self

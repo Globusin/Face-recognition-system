@@ -11,6 +11,9 @@ from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
 from utils.challenge.challenge_response import COMMANDS, ChallengeFlow, challenge_settings, observe_face
 from utils.common.maintenance import maintenance
+from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
+from utils.face.face_observations import ObservationRejected
+from utils.capture.camera_manager import CameraUnavailableError
 from utils.stereo.stereo_calibration import calibration_session, write_json
 from utils.common.logger import log_info, log_error
 from utils.common.timing import measure_time
@@ -72,9 +75,13 @@ class ChallengeSession:
             self.cancelled.set()
         return self.status()
 
-    def _publish(self, flow):
+    def _publish(self, flow, stage=None):
         with self.lock:
             self.result = flow.snapshot(time.monotonic())
+            if stage is not None:
+                self.result['stage'] = stage
+                self.result['remaining_seconds'] = (flow.settings['capture_seconds']
+                    if stage == 'recording' else None)
             self.result['display_available'] = not isinstance(maintenance.display, NullDisplay)
 
     def _run(self, settings, preparation_mode=False):
@@ -144,13 +151,40 @@ class ChallengeSession:
                     if flow.stage == 'prompt':
                         if flow.tasks:
                             flow.tasks[-1]['prompt_started_s'] = flow.task_time(time.monotonic())
-                        display.show_state(DisplayState.CHALLENGE, COMMANDS[flow.command])
+                        commands = BUFFERED_COMMANDS if settings['processing_mode'] == 'buffered' else COMMANDS
+                        display.show_state(DisplayState.CHALLENGE, commands[flow.command])
                         # Старые кадры до завершения вывода команды не засчитываются
                         flow.acknowledge_prompt(time.monotonic())
                         last_stage = 'action'
+                        if settings['processing_mode'] == 'buffered':
+                            started = flow.stage_started
+
+                            def check():
+                                if self.cancelled.is_set():
+                                    raise ObservationRejected('cancelled')
+                                if time.monotonic() >= started + settings['action_timeout']:
+                                    raise ObservationRejected('timeout')
+
+                            flow.last_timestamp = None
+                            self._publish(flow, 'recording')
+                            frames = capture_frames(manager, started, settings['capture_seconds'], check)
+                            display.show_state(DisplayState.CHALLENGE, 'Обработка...\nСмотрите прямо')
+                            self._publish(flow, 'processing')
+                            analyze_frames(flow, frames, None, check)
+                            sequence = frames[-1].sequence
+                            del frames
+                            if flow.tasks[-1]['result'] == 'PASS':
+                                display.show_state(DisplayState.CHALLENGE, 'Задание\nвыполнено')
+                                self._publish(flow, 'task_passed')
+                                self.cancelled.wait(.5)
+                            last_stage = None
                     self._publish(flow)
                 if self.cancelled.is_set():
                     flow.fail('cancelled')
+        except ObservationRejected as error:
+            flow.fail(str(error))
+        except CameraUnavailableError:
+            flow.fail('camera_unavailable')
         except ValueError as error:
             known = ('face_lost', 'multiple_faces', 'landmarks_not_detected')
             flow.fail(str(error) if str(error) in known else 'processing_error')

@@ -111,6 +111,8 @@ challenge_response:
   baseline_seconds: 0.6
   baseline_timeout: 12.0
   action_timeout: 8.0
+  processing_mode: buffered   # realtime | buffered
+  capture_seconds: 3.0       # запись движения после вывода команды
   max_gap_seconds: 1.5
   closed_ratio: 0.65
   open_ratio: 0.85

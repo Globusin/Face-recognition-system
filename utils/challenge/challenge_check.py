@@ -11,7 +11,8 @@ from utils.capture.camera_manager import CameraUnavailableError
 from utils.challenge.challenge_response import (
     COMMANDS, ChallengeFlow, challenge_settings, observe_face,
 )
-from utils.common.logger import log_error, log_warning
+from utils.common.logger import log_error, log_warning, log_info
+from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
 from utils.device.display import DisplayState, NullDisplay
 from utils.face.face_observations import ObservationRejected
 from utils.face.recognition import get_embeddings_from_frame, match_embedding
@@ -172,6 +173,14 @@ class ChallengeCheck:
                     last_stage = 'action'
                     self._publish_progress(session, flow)
                     published_stage = flow.stage
+                    if self.settings['processing_mode'] == 'buffered':
+                        self._run_buffered_task(session, flow, observation)
+                        last_stage = None
+                        published_stage = flow.stage
+        except ObservationRejected as error:
+            flow.fail(str(error), self.clock())
+        except CameraUnavailableError:
+            flow.fail('camera_unavailable', self.clock())
         except ChallengeDisplayError:
             flow.fail('display_error', self.clock())
         except Exception as error:
@@ -183,22 +192,64 @@ class ChallengeCheck:
             return CheckResult(CheckStatus.FAIL, flow.reason or 'challenge_failed')
         if last_observation is None:
             return CheckResult(CheckStatus.FAIL, 'identity_not_measured')
+        if self.settings['processing_mode'] == 'buffered':
+            try:
+                last_observation = self.source.next(session.deadline, not_before=self.clock())
+                if last_observation is None:
+                    return CheckResult(CheckStatus.FAIL, 'face_lost')
+                if last_observation.track_id != session.tracked_face_id:
+                    return CheckResult(CheckStatus.FAIL, 'track_changed')
+            except ObservationRejected as error:
+                return CheckResult(CheckStatus.FAIL, str(error))
+            except CameraUnavailableError:
+                return CheckResult(CheckStatus.FAIL, 'camera_unavailable')
         failure = self._identity_failure(last_observation, session)
         if failure is not None:
             return CheckResult(CheckStatus.FAIL, failure)
         return CheckResult(CheckStatus.PASS, 'challenge_passed')
 
-    def _publish_progress(self, session, flow):
+    def _run_buffered_task(self, session, flow, observation):
+        started = flow.stage_started
+        deadline = min(session.deadline, started + self.settings['action_timeout'])
+
+        def check():
+            self.source.check_cancelled(deadline)
+            if self.clock() >= deadline:
+                raise ObservationRejected('timeout')
+
+        self._publish_progress(session, flow, 'recording')
+        flow.last_timestamp = None
+        frames = capture_frames(self.source.manager, started, self.settings['capture_seconds'],
+                                check, clock=self.clock)
+        self._show_state('Обработка...\nСмотрите прямо')
+        self._publish_progress(session, flow, 'processing')
+        analyze_frames(flow, frames, observation.face_box, check,
+                       min_overlap=self.source.min_overlap, clock=self.clock)
+        task = flow.tasks[-1]
+        log_info(f"Задание: записано {task['captured_frames']}, "
+                 f"проанализировано {task['analyzed_frames']} кадров; "
+                 f"обработка {task['processing_seconds']:.2f} с, "
+                 f"результат {task['result']}")
+        if task['result'] == 'PASS':
+            self._show_state('Задание\nвыполнено')
+            self._publish_progress(session, flow, 'task_passed')
+            time.sleep(.5)
+            self.source.check_cancelled(session.deadline)
+        self._publish_progress(session, flow)
+
+    def _publish_progress(self, session, flow, stage=None):
         """Отдаёт панели текущую стадию задания, не мешая автомату"""
         if self.on_progress is None:
             return
         snapshot = flow.snapshot(self.clock())
         self.on_progress(session.session_id, {
-            'stage': snapshot['stage'],
+            'stage': stage or snapshot['stage'],
             'command': snapshot['command'],
             'completed': snapshot['completed'],
             'total': snapshot['total'],
-            'remaining_seconds': snapshot['remaining_seconds'],
+            'remaining_seconds': (self.settings['capture_seconds'] if stage == 'recording'
+                                  else None if stage in ('processing', 'task_passed')
+                                  else snapshot['remaining_seconds']),
             'result': snapshot['result'],
         })
 
@@ -238,7 +289,8 @@ class ChallengeCheck:
             self._show_state(PROMPT_RETURN)
 
     def _show_command(self, command):
-        self._show_state(COMMANDS[command])
+        commands = BUFFERED_COMMANDS if self.settings['processing_mode'] == 'buffered' else COMMANDS
+        self._show_state(commands[command])
 
     def _show_state(self, detail):
         try:

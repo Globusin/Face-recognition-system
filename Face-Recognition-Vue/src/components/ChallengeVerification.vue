@@ -74,13 +74,16 @@ const reasons = {
     face_lost: 'Лицо потеряно', multiple_faces: 'В кадре несколько лиц',
     landmarks_not_detected: 'Не удалось определить точки лица', stale_frame: 'Кадры устарели или приходят слишком редко',
     identity_changed: 'Нарушена непрерывность наблюдения за участником',
-    camera_unavailable: 'Камера недоступна', processing_error: 'Ошибка обработки или дисплея'
+    camera_unavailable: 'Камера недоступна', processing_error: 'Ошибка обработки или дисплея',
+    capture_gap: 'Пропуск кадров при записи', capture_overflow: 'Буфер кадров переполнен',
+    action_not_completed: 'Движение не подтверждено'
 };
 export default {
     data() { return { consent: false, preparationMode: false, busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
         observationLabel() {
+            if (['recording', 'processing', 'task_passed'].includes(this.result.stage)) return this.instruction;
             if (this.result.observation_status === 'action_detected' && this.result.command !== 'BLINK') {
                 return `Голова повёрнута ${this.result.command === 'TURN_LEFT' ? 'влево' : 'вправо'} · удерживайте положение`;
             }
@@ -105,13 +108,16 @@ export default {
                 observation_too_old: 'Кадр устарел после обработки', non_increasing_observation_timestamp: 'Время наблюдения не увеличилось',
                 observation_gap_exceeded: 'Превышен интервал между наблюдениями' })[this.result.frame_timing.failure] || this.result.frame_timing.failure;
         },
-        active() { return ['starting', 'baseline', 'prompt', 'action', 'return'].includes(this.result.stage); },
+        active() { return ['starting', 'baseline', 'prompt', 'action', 'return', 'recording', 'processing', 'task_passed'].includes(this.result.stage); },
         preparationReason() {
             return ({ eyes_not_open: 'Не выполнены условия открытия глаз', head_not_straight: 'Голова не в исходном положении',
                 collecting: 'Накопление исходных наблюдений', face_lost: 'Ожидание лица',
                 landmarks_not_detected: 'Ожидание корректных точек лица' })[this.result.diagnostics?.reason] || 'Ожидание наблюдений';
         },
         instruction() {
+            if (this.result.stage === 'recording') return (instructions[this.result.command] || '') + (this.result.command === 'BLINK' ? '' : ' и обратно');
+            if (this.result.stage === 'processing') return 'Обработка… Смотрите прямо';
+            if (this.result.stage === 'task_passed') return 'Задание выполнено';
             if (this.result.stage === 'baseline') return 'Смотрите прямо, держите глаза открытыми';
             if (this.result.stage === 'return') return 'Вернитесь в исходное положение';
             return instructions[this.result.command] || ({ idle: 'Ожидание', starting: 'Подготовка', passed: 'Проверка завершена', failed: 'Проверка не пройдена' }[this.result.stage]) || 'Подготовка';
