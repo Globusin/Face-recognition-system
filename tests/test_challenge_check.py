@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from utils.access.authentication import AuthenticationSession, CheckResult, CheckStatus
+from utils.challenge.buffered_challenge import RecordedFrame, BUFFERED_COMMANDS
 from utils.access.decision import AccessPolicy
 from utils.challenge.challenge_check import (
     ChallengeCheck, UnavailableChallengeCheck, build_challenge_check,
@@ -42,7 +43,7 @@ class FakeSource:
         self.error = error
         self.track_id = track_id
 
-    def next(self, deadline=None):
+    def next(self, deadline=None, not_before=None):
         if self.error is not None:
             raise self.error
         if not self.yaws:
@@ -116,6 +117,48 @@ class ChallengeExecutionTests(unittest.TestCase):
                 self.assertEqual(result.reason, 'challenge_passed')
                 shown = [call.args[1] for call in display.show_state.call_args_list]
                 self.assertIn(COMMANDS[command], shown)
+
+    def test_buffered_uses_full_prompt_and_fresh_identity_frame(self):
+        for yaws, expected in (([0,.4,.4,.4,.4,0,0], CheckStatus.PASS),
+                               ([0,-.4,-.4,-.4,-.4,0,0], CheckStatus.FAIL)):
+            with self.subTest(yaws=yaws):
+                clock = FakeClock()
+                source = FakeSource(clock, [0.0]*8 + [.123])
+                source.manager = Mock()
+                source.min_overlap = .25
+                source.check_cancelled = Mock()
+                check = make_check(clock=clock)
+                check.settings['processing_mode'] = 'buffered'
+                progress = Mock()
+                check.on_progress = progress
+                check.bind(source)
+                recorded = []
+                def capture(manager, started, duration, check, **kwargs):
+                    for i, yaw in enumerate(yaws):
+                        recorded.append(RecordedFrame(i+1, started+(i+1)*.1, FakeImage(yaw), 1, 1))
+                    clock.value = started+duration
+                    source.yaws = [.123]
+                    return recorded
+                with patch('utils.challenge.challenge_response.secrets.choice', return_value='TURN_LEFT'), \
+                        patch('utils.challenge.challenge_check.capture_frames', side_effect=capture), \
+                        patch('utils.challenge.buffered_challenge.detect_faces', return_value=[(10,10,40,40)]), \
+                        patch('utils.challenge.buffered_challenge.observe_face', side_effect=fake_observe), \
+                        patch('utils.challenge.challenge_check.time.sleep'), \
+                        patch('utils.challenge.challenge_check.get_embeddings_from_frame',
+                              return_value=[np.zeros(128)]) as encode:
+                    result = check(make_session())
+                self.assertEqual(result.status, expected)
+                shown = [call.args[1] for call in check.display.show_state.call_args_list]
+                self.assertIn(BUFFERED_COMMANDS['TURN_LEFT'], shown)
+                self.assertIn('Обработка...\nСмотрите прямо', shown)
+                stages = [call.args[1]['stage'] for call in progress.call_args_list]
+                self.assertIn('recording', stages)
+                self.assertIn('processing', stages)
+                if expected == CheckStatus.PASS:
+                    self.assertIn('task_passed', stages)
+                    self.assertAlmostEqual(encode.call_args.args[0].yaw, .123)
+                else:
+                    encode.assert_not_called()
 
     def test_action_before_command_is_not_accepted(self):
         clock = FakeClock()

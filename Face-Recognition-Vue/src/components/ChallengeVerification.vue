@@ -33,7 +33,7 @@
             </v-alert>
             <span v-if="result.total">Выполнено {{ result.completed || 0 }} из {{ result.total }}</span>
             <v-progress-linear v-if="result.total" :model-value="100 * (result.completed || 0) / result.total" />
-            <span v-if="active">{{ result.preparation_mode && result.stage === 'baseline' ? 'Подготовка без ограничения времени' : `Осталось на этап: ${result.remaining_seconds ?? '—'} с` }}</span>
+            <span v-if="active && (result.remaining_seconds != null || (result.preparation_mode && result.stage === 'baseline'))">{{ result.preparation_mode && result.stage === 'baseline' ? 'Подготовка без ограничения времени' : `Осталось на этап: ${result.remaining_seconds} с` }}</span>
             <div v-if="result.stage === 'baseline' && result.diagnostics" class="d-flex flex-column ga-2">
                 <span>{{ preparationReason }}</span>
                 <template v-if="result.diagnostics.left_ear != null">

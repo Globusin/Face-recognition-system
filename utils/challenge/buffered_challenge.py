@@ -57,10 +57,10 @@ def capture_frames(manager, started, duration, check, *, clock=time.monotonic):
         if len(frames) >= MAX_FRAMES:
             raise ObservationRejected('capture_overflow')
         h, w = frame.image.shape[:2]
-        width = min(w, MAX_WIDTH)
-        height = max(1, round(h*width/w))
+        scale = min(1.0, MAX_WIDTH/max(w, h))
+        width, height = max(1, round(w*scale)), max(1, round(h*scale))
         image = (cv2.resize(frame.image, (width, height), interpolation=cv2.INTER_AREA)
-                 if width != w else frame.image.copy())
+                 if (width, height) != (w, h) else frame.image.copy())
         frames.append(RecordedFrame(sequence, stamp, image, width/w, height/h))
     check()
     if len(frames) < 3 or end-frames[-1].timestamp > MAX_CAPTURE_GAP:

@@ -171,12 +171,12 @@ class ChallengeCheck:
                     # Кадры до завершения вывода команды не засчитываются
                     flow.acknowledge_prompt(self.clock())
                     last_stage = 'action'
-                    self._publish_progress(session, flow)
-                    published_stage = flow.stage
                     if self.settings['processing_mode'] == 'buffered':
                         self._run_buffered_task(session, flow, observation)
                         last_stage = None
-                        published_stage = flow.stage
+                    else:
+                        self._publish_progress(session, flow)
+                    published_stage = flow.stage
         except ObservationRejected as error:
             flow.fail(str(error), self.clock())
         except CameraUnavailableError:
@@ -247,9 +247,7 @@ class ChallengeCheck:
             'command': snapshot['command'],
             'completed': snapshot['completed'],
             'total': snapshot['total'],
-            'remaining_seconds': (self.settings['capture_seconds'] if stage == 'recording'
-                                  else None if stage in ('processing', 'task_passed')
-                                  else snapshot['remaining_seconds']),
+            'remaining_seconds': None if stage is not None else snapshot['remaining_seconds'],
             'result': snapshot['result'],
         })
 

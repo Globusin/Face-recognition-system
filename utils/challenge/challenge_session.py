@@ -80,8 +80,7 @@ class ChallengeSession:
             self.result = flow.snapshot(time.monotonic())
             if stage is not None:
                 self.result['stage'] = stage
-                self.result['remaining_seconds'] = (flow.settings['capture_seconds']
-                    if stage == 'recording' else None)
+                self.result['remaining_seconds'] = None
             self.result['display_available'] = not isinstance(maintenance.display, NullDisplay)
 
     def _run(self, settings, preparation_mode=False):

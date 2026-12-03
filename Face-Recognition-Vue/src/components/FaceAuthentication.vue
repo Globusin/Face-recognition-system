@@ -317,7 +317,7 @@ export default {
             const challenge = this.authState.challenge;
             if (!challenge) return '';
             if (challenge.stage === 'processing') return 'Обработка… Смотрите прямо';
-            if (challenge.stage === 'task_passed') return 'Задание выполнено';
+            if (['task_passed', 'passed'].includes(challenge.stage)) return 'Задание выполнено';
             const command = challenge.command;
             if (challenge.stage === 'recording' && command && command !== 'BLINK') {
                 return (COMMAND_LABELS[command] || command) + ' и обратно';

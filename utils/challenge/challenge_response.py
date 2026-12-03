@@ -46,7 +46,7 @@ def challenge_settings(config):
     duration = settings['capture_seconds']
     if (isinstance(duration, bool) or not isinstance(duration, (int, float))
             or not np.isfinite(duration) or not 1 <= duration <= 4
-            or duration >= settings['action_timeout']):
+            or (settings['processing_mode'] == 'buffered' and duration >= settings['action_timeout'])):
         raise ValueError('Запись должна длиться от 1 до 4 секунд и укладываться в action_timeout')
     return settings
 
