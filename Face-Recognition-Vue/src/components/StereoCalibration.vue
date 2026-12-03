@@ -439,7 +439,7 @@
                                         {{ faceResult.status === 'measured' ? 'Измерено · Живость не оценивалась' :
                                             `Невозможно измерить: ${faceResult.reason}` }}
                                     </v-alert>
-                                    <div v-if="faceResult.diagnostics" class="calibration-metrics">
+                                    <div v-if="Number.isFinite(faceResult.diagnostics?.vertical_max_px)" class="calibration-metrics">
                                         <div class="d-flex flex-column ga-1">
                                             <span>Наибольшее расхождение после выравнивания</span>
                                             <strong>{{ faceResult.diagnostics.vertical_max_px.toFixed(2) }} px
@@ -471,6 +471,11 @@
                                             <span>{{ metric.label }}</span><strong>{{ metric.value }}</strong>
                                         </div>
                                     </div>
+                                    <FaceGeometryDiagnostics v-if="faceResult.diagnostics?.signed_disparity_px"
+                                        :key="faceResult.report_id" :diagnostics="faceResult.diagnostics" />
+                                    <v-btn variant="outlined" prepend-icon="mdi-download" @click="downloadFaceReport">
+                                        Скачать измерение JSON
+                                    </v-btn>
                                     <template v-if="faceResult.dense_depth && faceResult.dense_depth.status !== 'not_requested'">
                                         <h4 class="text-subtitle-1">StereoSGBM · внутренняя область лица</h4>
                                         <v-alert v-if="faceResult.dense_depth.status !== 'measured'" type="warning" variant="tonal">
@@ -528,7 +533,10 @@
 </template>
 
 <script>
+import FaceGeometryDiagnostics from './FaceGeometryDiagnostics.vue';
+
 export default {
+    components: { FaceGeometryDiagnostics },
     name: 'StereoCalibration',
     data() {
         return {
@@ -754,6 +762,7 @@ export default {
                     this.faceAttemptReports.push({ report_id: data.report_id, status: data.status,
                         reason: data.reason, delta_ms: data.delta_ms,
                         sparse_geometry: data.sparse_geometry,
+                        diagnostics: data.diagnostics,
                         dense_depth: data.dense_depth });
                     if (data.status === 'measured') {
                         if (!this.denseDepth) break;
@@ -777,6 +786,12 @@ export default {
                 this.measuringFace = false;
                 this.faceController = null;
             }
+        },
+        downloadFaceReport() {
+            if (!this.faceResult) return;
+            const { previews, ...report } = this.faceResult;
+            this.downloadBoardReport(JSON.stringify(report, null, 2),
+                `face_geometry_${report.report_id}.json`, 'application/json');
         },
         downloadFaceSeries() {
             const report = { version: 1, series_id: this.faceSeriesId, diagnostic_only: true,
