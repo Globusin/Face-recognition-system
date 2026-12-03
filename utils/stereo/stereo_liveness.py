@@ -30,7 +30,7 @@ DEFAULT_CLASSIFIER = dict(
     flat_plane_rms_mm=1.5,      # Ниже этого рельеф считается плоским
     flat_nose_eye_mm=1.0,
     live_plane_rms_mm=2.0,      # Выше этого рельеф похож на объёмное лицо
-    live_nose_eye_mm=3.0,
+    live_nose_eye_mm=8.0,      # Предварительный порог по экспериментам 03.12.2026
     max_plane_rms_mm=12.0,      # Слишком большой рельеф — не доказательство лица
     max_nose_eye_mm=22.0,
     min_valid_fraction=0.25,
@@ -67,7 +67,9 @@ def liveness_settings(config):
     result_timeout = _number(
         section.get('result_timeout_s', 1.5), 'result_timeout_s',
     )
-    dense_depth = bool(section.get('dense_depth', False))
+    # StereoSGBM доступен только в явных диагностических измерениях админки.
+    # Старый параметр конфигурации не включает его в проверке доступа.
+    dense_depth = False
     mounting_confirmed = section.get('mounting_confirmed') is True
 
     calibration_id = section.get('calibration_id')
@@ -169,13 +171,7 @@ def rule_based_classifier(inspection, settings, calibration_status=None):
     if features['vertical_max_px'] > settings['max_vertical_px']:
         return UNKNOWN, 'Соответствия точек несогласованы по вертикали', features
 
-    if dense.get('status') == 'measured':
-        fraction, pixels = features['valid_fraction'], features['valid_pixels']
-        if fraction is None or pixels is None:
-            return UNKNOWN, 'Плотная карта глубины без метрик', features
-        if (fraction < settings['min_valid_fraction']
-                or pixels < settings['min_valid_pixels']):
-            return UNKNOWN, 'Недостаточно надёжных пикселей глубины', features
+    # Метрики StereoSGBM сохраняются для диагностики, но не участвуют в вердикте.
 
     plane_rms = features['plane_rms_mm']
     nose_eye = features['nose_eye_plane_difference_mm']
@@ -272,7 +268,7 @@ class StereoLivenessDiagnostics:
         return measure_pair(
             pair, arrays, metadata['image_size'], limits,
             self.settings['classifier'],
-            dense_depth=self.settings['dense_depth'],
+            dense_depth=False,  # В Monitor используем только геометрию по 31 точке.
             calibration_status=metadata.get('status'),
             classifier=self.classifier,
         )
