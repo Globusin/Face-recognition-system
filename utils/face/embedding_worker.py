@@ -1,4 +1,4 @@
-"""Долгоживущий процесс dlib: камеры, БД и замок остаются в Monitor."""
+"""Долгоживущий процесс эмбеддингов: камеры, БД и замок остаются в Monitor."""
 
 import multiprocessing
 import time
@@ -11,8 +11,9 @@ import cv2
 def _embedding_process(connection):
     try:
         # Модель загружается один раз в отдельном интерпретаторе.
-        from utils.face.recognition import get_embeddings_from_frame, encode_prepared_roi
-        connection.send(('ready', None))
+        from utils.face.recognition import get_embeddings_from_frame, encode_prepared_roi, preload_embedding_model, active_embedding_backend
+        preload_embedding_model()
+        connection.send(('ready', active_embedding_backend()))
         while True:
             job = connection.recv()
             if job is None:
@@ -54,6 +55,7 @@ class EmbeddingWorker:
         self.process = None
         self.connection = None
         self.pending_since = None
+        self.backend = None
 
     def start(self, check=None):
         if self.process is not None and self.process.is_alive():
@@ -74,13 +76,15 @@ class EmbeddingWorker:
         finally:
             child.close()
         try:
-            status, _ = self._receive(time.monotonic() + 30.0, check)
-            if status != 'ready':
-                raise RuntimeError('Процесс dlib не подтвердил готовность')
+            status, backend = self._receive(time.monotonic() + 30.0, check)
+            from utils.face.recognition import active_embedding_backend
+            if status != 'ready' or backend != active_embedding_backend():
+                raise RuntimeError('Модель рабочего процесса не совпадает с backend приложения; перезапустите приложение')
         except BaseException:
             self.close()
             raise
-        log_info(f'Процесс dlib готов: PID {process.pid}')
+        self.backend = backend
+        log_info(f'Процесс эмбеддингов {self.backend} готов: PID {process.pid}')
 
     def _receive(self, deadline, check):
         while True:
@@ -88,15 +92,15 @@ class EmbeddingWorker:
                 check()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RuntimeError('Истекло время ожидания процесса dlib')
+                raise RuntimeError('Истекло время ожидания процесса эмбеддингов')
             if self.connection.poll(min(0.05, remaining)):
                 return self.connection.recv()
             if not self.process.is_alive():
-                raise RuntimeError('Процесс dlib завершился')
+                raise RuntimeError('Процесс эмбеддингов завершился')
 
     def compute(self, frame, face_box, check):
         """Проверяет отмену, пока дочерний процесс вычисляет эмбеддинг."""
-        with measure_time('Проверка и запуск процесса dlib'):
+        with measure_time('Проверка и запуск процесса эмбеддингов'):
             self.start(check)
         try:
             # Не ждём завершения чужой сессии в бюджете текущей.
@@ -111,25 +115,25 @@ class EmbeddingWorker:
                         self.start(check)
             check()
             try:
-                with measure_time('Подготовка задания dlib: ROI'):
+                with measure_time('Подготовка задания эмбеддинга: ROI'):
                     job = prepare_job(frame, face_box)
             except (ValueError, TypeError, OverflowError, cv2.error) as error:
                 log_warning(f'Некорректный ROI, кадр отклонён: {error}')
                 return None
             check()
-            log_info(f'IPC dlib: {job[0]}, передача {job[1].nbytes} байт')
-            with measure_time('Формирование эмбеддингов (процесс dlib)'):
+            log_info(f'IPC эмбеддингов: {job[0]}, передача {job[1].nbytes} байт')
+            with measure_time('Формирование эмбеддингов (процесс эмбеддингов)'):
                 self.pending_since = time.monotonic()
-                with measure_time('IPC dlib: отправка кадра'):
+                with measure_time('IPC эмбеддингов: отправка кадра'):
                     self.connection.send(job)
-                with measure_time('IPC dlib: ожидание результата'):
+                with measure_time('IPC эмбеддингов: ожидание результата'):
                     status, result = self._receive(self.pending_since + 10.0, check)
                 self.pending_since = None
             check()
             if status != 'result':
-                raise RuntimeError(f'Ошибка процесса dlib: {result}')
+                raise RuntimeError(f'Ошибка процесса эмбеддингов: {result}')
             embeddings, elapsed = result
-            log_info(f'dlib: вычисление в дочернем процессе — {elapsed:.2f} мс')
+            log_info(f'{self.backend}: вычисление в дочернем процессе — {elapsed:.2f} мс')
             return embeddings
         except (EOFError, OSError, RuntimeError) as error:
             # ObservationRejected тоже наследуется от RuntimeError.
@@ -137,14 +141,14 @@ class EmbeddingWorker:
             # будет отброшен перед следующим заданием.
             from utils.face.face_observations import ObservationRejected
             if not isinstance(error, ObservationRejected):
-                log_warning(f'Процесс dlib: {error}')
+                log_warning(f'Процесс эмбеддингов: {error}')
                 self.close()
             raise
 
     def prepare_for_session(self, check=None):
         """Вызывается до создания сессии, чтобы прогрев не отнимал её бюджет."""
         if self.pending_since is not None:
-            with measure_time('Очистка отменённого задания dlib'):
+            with measure_time('Очистка отменённого задания эмбеддинга'):
                 if self.connection is not None and self.connection.poll(0):
                     self.connection.recv()
                     self.pending_since = None

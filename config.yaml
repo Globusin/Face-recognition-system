@@ -198,3 +198,11 @@ face_detection:
     input_width: 320
     score_threshold: 0.8
     nms_threshold: 0.3
+
+# Модель идентификации. Для SFace заново зарегистрировать шаблоны.
+embedding_model:
+  backend: dlib  # dlib | sface; после изменения перезапустить приложение
+  sface:
+    similarity: 0.35  # экспериментальный порог cosine distance, требует калибровки
+    bayesian_scoring:
+      distance_sigma: 0.16  # экспериментальное значение, не переносить из dlib

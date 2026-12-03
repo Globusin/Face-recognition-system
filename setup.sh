@@ -83,6 +83,8 @@ echo "Установка Python-зависимостей"
 
 echo "Установка модели детектора YuNet"
 "$VENV_PYTHON" "$PROJECT_DIR/scripts/install_yunet.py"
+echo "Установка модели SFace"
+"$VENV_PYTHON" "$PROJECT_DIR/scripts/install_sface.py"
 
 mapfile -t DB_SETTINGS < <(
     "$VENV_PYTHON" - "$PROJECT_DIR/config.yaml" <<'PY'

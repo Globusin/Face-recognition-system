@@ -20,7 +20,8 @@ class YuNetDetector:
         self._lock = threading.Lock()
         self._model = None
 
-    def detect(self, frame):
+    def detect_rows(self, frame):
+        """Строки FaceDetectorYN в координатах исходного кадра."""
         height, width = frame.shape[:2]
         w = min(self.width, width)
         h = max(1, round(height * w / width))
@@ -41,17 +42,29 @@ class YuNetDetector:
                 _, detections = self._model.detect(reduced)
             except cv2.error as error:
                 raise CameraError(f'Ошибка YuNet: {error}') from error
-        boxes = []
+        rows = []
         if detections is None:
-            return boxes
+            return rows
         for row in detections:
+            if len(row) != 15 or not all(math.isfinite(v) for v in row):
+                continue
+            row = row.copy()
+            row[0:14:2] *= width / w
+            row[1:14:2] *= height / h
+            rows.append(row)
+        return rows
+
+    def detect(self, frame):
+        height, width = frame.shape[:2]
+        boxes = []
+        for row in self.detect_rows(frame):
             x, y, bw, bh = row[:4]
             if not all(math.isfinite(v) for v in (x, y, bw, bh)):
                 continue
-            left = max(0, min(width, math.floor(x * width / w)))
-            top = max(0, min(height, math.floor(y * height / h)))
-            right = max(0, min(width, math.ceil((x + bw) * width / w)))
-            bottom = max(0, min(height, math.ceil((y + bh) * height / h)))
+            left = max(0, min(width, math.floor(x)))
+            top = max(0, min(height, math.floor(y)))
+            right = max(0, min(width, math.ceil(x + bw)))
+            bottom = max(0, min(height, math.ceil(y + bh)))
             if right > left and bottom > top:
                 boxes.append((left, top, right - left, bottom - top))
         return boxes
