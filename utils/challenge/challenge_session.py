@@ -207,6 +207,8 @@ class ChallengeSession:
                             observation = observe_face(frame.image, frame.timestamp_ns / 1e9, durations,
                                                        verify_identity=False, face_box=box)
                             flow.frame_timing['head_pose'] = observation.head_pose
+                            flow.frame_timing['left_ear'] = float(observation.left_eye)
+                            flow.frame_timing['right_ear'] = float(observation.right_eye)
                         except ValueError as error:
                             if str(error) in ('face_lost', 'landmarks_not_detected'):
                                 flow.missing_observation(str(error))

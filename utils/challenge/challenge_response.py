@@ -59,6 +59,7 @@ class FaceObservation:
     yaw: float
     embedding: np.ndarray | None = field(default=None, repr=False)
     head_pose: dict | None = None
+    landmarks: tuple | None = field(default=None, repr=False)
 
 
 def eye_aspect_ratio(points):
@@ -95,7 +96,24 @@ def known_face_location(face_box, scale, image_shape):
     return top, right, bottom, left
 
 
-def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None):
+def diagnostic_landmarks(face, scale=1.0):
+    """68 точек dlib в координатах входного кадра; общие точки губ не дублируются."""
+    points = []
+    for key in ('chin', 'left_eyebrow', 'right_eyebrow', 'nose_bridge',
+                'nose_tip', 'left_eye', 'right_eye'):
+        points.extend(face[key])
+    top, bottom = face['top_lip'], face['bottom_lip']
+    points.extend(top[:7])
+    points.extend(bottom[1:6])
+    points.extend(reversed(top[7:12]))
+    points.extend(reversed(bottom[8:11]))
+    if len(points) != 68:
+        raise ValueError('landmarks_not_detected')
+    return tuple((round(x/scale), round(y/scale)) for x, y in points)
+
+
+def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None,
+                 include_landmarks=False):
     import face_recognition
 
     # Небольшой кадр снижает нагрузку на Pi, координаты дальше не сохраняются
@@ -158,7 +176,8 @@ def observe_face(image, timestamp, durations=None, *, verify_identity=True, face
     with record_duration(durations, 'head_pose'):
         pose = estimate_head_pose(face, rgb.shape[1::-1])
 
-    return FaceObservation(timestamp, left_ratio, right_ratio, yaw, embedding, pose)
+    points = diagnostic_landmarks(face, scale) if include_landmarks else None
+    return FaceObservation(timestamp, left_ratio, right_ratio, yaw, embedding, pose, points)
 
 
 class ChallengeFlow:

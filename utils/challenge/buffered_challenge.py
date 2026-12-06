@@ -104,6 +104,9 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
         task['frame_trace'] = trace
         task['turn_ratio'] = flow.settings['turn_ratio']
         task['neutral_ratio'] = flow.settings['neutral_ratio']
+        task['baseline_left_ear'] = float(flow.baseline[0])
+        task['baseline_right_ear'] = float(flow.baseline[1])
+        task['open_ratio'] = flow.settings['open_ratio']
     capture_start = flow.stage_started
     baseline = float(flow.baseline[2])
     direction = 1 if task['command'] == 'TURN_LEFT' else -1
@@ -121,6 +124,8 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             if trace is not None:
                 entry = dict(sequence=frame.sequence, time_s=frame.timestamp-capture_start,
                              stage_before=flow.stage, yaw_ratio=None, yaw_delta=None,
+                             left_ear=None, right_ear=None, left_ear_ratio=None,
+                             right_ear_ratio=None, head_pose=None,
                              active=None, neutral=None, hold_seconds=None, error=None)
                 trace.append(entry)
             detection_started = time.perf_counter()
@@ -146,6 +151,11 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
                 yaw = float(face.yaw)
                 left = float(face.left_eye)
                 right = float(face.right_eye)
+                entry['head_pose'] = face.head_pose
+                if math.isfinite(left):
+                    entry.update(left_ear=left, left_ear_ratio=left/float(flow.baseline[0]))
+                if math.isfinite(right):
+                    entry.update(right_ear=right, right_ear_ratio=right/float(flow.baseline[1]))
                 if all(math.isfinite(v) for v in (yaw, left, right)):
                     delta = yaw-baseline
                     eyes_open = (left >= flow.baseline[0]*flow.settings['open_ratio']

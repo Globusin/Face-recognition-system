@@ -66,6 +66,11 @@ class BufferedTests(unittest.TestCase):
         trace = flow.tasks[0]['frame_trace']
         self.assertEqual(len(trace), len(frames))
         self.assertAlmostEqual(trace[1]['yaw_delta'], .4)
+        self.assertAlmostEqual(trace[1]['left_ear'], .3)
+        self.assertAlmostEqual(trace[1]['right_ear'], .3)
+        self.assertAlmostEqual(trace[1]['left_ear_ratio'], 1.0)
+        self.assertIn('head_pose', trace[1])
+        self.assertAlmostEqual(flow.tasks[0]['baseline_right_ear'], .3)
         self.assertTrue(trace[1]['active'])
         self.assertFalse(trace[-1]['active'])
         self.assertTrue(trace[-1]['neutral'])
