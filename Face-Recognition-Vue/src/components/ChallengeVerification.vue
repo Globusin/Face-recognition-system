@@ -19,8 +19,12 @@
                 :disabled="active || busy" />
             <v-slider v-model="options.reading_seconds" :min="0" :max="5" :step="1"
                 label="Ознакомление, с" thumb-label="always" :disabled="active || busy" />
-            <v-slider v-model="options.capture_seconds" :min="2" :max="4" :step="1"
+            <v-slider v-model="options.capture_seconds" :min="2" :max="8" :step="1"
                 label="Выполнение, с" thumb-label="always" :disabled="active || busy" />
+            <v-switch v-model="options.analyze_all_frames" label="Анализировать все записанные кадры"
+                :disabled="active || busy" hide-details />
+            <v-slider v-model="options.processing_timeout" :min="5" :max="30" :step="5"
+                label="Лимит обработки, с" thumb-label="always" :disabled="active || busy" />
             <v-select v-model="options.count" :items="[1, 2, 3]" label="Количество заданий"
                 :disabled="active || busy" hide-details />
         </v-card>
@@ -41,6 +45,8 @@
             <v-alert v-if="result.observation_status" :type="['face_lost', 'multiple_faces', 'landmarks_not_detected'].includes(result.observation_status) ? 'warning' : 'info'" variant="tonal">
                 {{ observationLabel }}
             </v-alert>
+            <v-progress-linear v-if="['recording', 'processing'].includes(result.stage)"
+                :model-value="result.stage_progress ?? 0" />
             <span v-if="result.total">Выполнено {{ result.completed || 0 }} из {{ result.total }}</span>
             <v-progress-linear v-if="result.total" :model-value="100 * (result.completed || 0) / result.total" />
             <span v-if="active && (result.remaining_seconds != null || (result.preparation_mode && result.stage === 'baseline'))">{{ result.preparation_mode && result.stage === 'baseline' ? 'Подготовка без ограничения времени' : `Осталось на этап: ${result.remaining_seconds} с` }}</span>
@@ -86,10 +92,10 @@ const reasons = {
     identity_changed: 'Нарушена непрерывность наблюдения за участником',
     camera_unavailable: 'Камера недоступна', processing_error: 'Ошибка обработки или дисплея',
     capture_gap: 'Пропуск кадров при записи', capture_overflow: 'Буфер кадров переполнен',
-    action_not_completed: 'Движение не подтверждено'
+    action_not_completed: 'Движение не подтверждено', processing_timeout: 'Истёк лимит обработки кадров'
 };
 export default {
-    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4 }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15 }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
         observationLabel() {

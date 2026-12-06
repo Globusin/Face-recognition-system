@@ -17,7 +17,8 @@ from utils.face.face_observations import ObservationRejected
 from utils.capture.camera_manager import CameraUnavailableError
 from utils.stereo.stereo_calibration import calibration_session, write_json
 from utils.common.logger import log_info, log_error
-from utils.common.timing import measure_time
+from utils.common.timing import measure_time, record_duration
+from utils.capture.video_capture import detect_faces
 from utils.paths import PROJECT_ROOT
 
 
@@ -28,24 +29,30 @@ def diagnostic_settings(config, options=None):
         return settings
     if not isinstance(options, dict):
         raise ValueError('Некорректные параметры эксперимента')
-    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds'}:
+    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout'}:
         raise ValueError('Неизвестный параметр эксперимента')
     command = options.get('command', 'random')
     count = options.get('count', 1)
     reading = options.get('reading_seconds', 3.0)
     capture = options.get('capture_seconds', 4.0)
+    all_frames = options.get('analyze_all_frames', True)
+    processing = options.get('processing_timeout', 15.0)
     if command not in ('random', *ACTIVE_COMMANDS):
         raise ValueError('Неизвестное задание')
     if type(count) is not int or not 1 <= count <= 3:
         raise ValueError('Число заданий должно быть от 1 до 3')
     if type(reading) not in (int, float) or not 0 <= reading <= 5:
         raise ValueError('Время ознакомления должно быть от 0 до 5 секунд')
-    if type(capture) not in (int, float) or not 2 <= capture <= 4:
-        raise ValueError('Время записи должно быть от 2 до 4 секунд')
-    if capture >= settings['action_timeout']:
-        raise ValueError('Время записи должно быть меньше action_timeout')
+    if type(capture) not in (int, float) or not 2 <= capture <= 8:
+        raise ValueError('Время записи должно быть от 2 до 8 секунд')
+    if type(all_frames) is not bool:
+        raise ValueError('Режим анализа должен быть true или false')
+    if type(processing) not in (int, float) or not 5 <= processing <= 30:
+        raise ValueError('Время обработки должно быть от 5 до 30 секунд')
     settings.update(processing_mode='buffered', count=count, reading_seconds=reading,
-                    capture_seconds=capture, diagnostic_command=command)
+                    capture_seconds=capture, diagnostic_command=command,
+                    analyze_all_frames=all_frames, processing_timeout=processing,
+                    action_timeout=max(settings['action_timeout'], capture + .5))
     return settings
 
 
@@ -111,6 +118,10 @@ class ChallengeSession:
                 self.result['stage'] = stage
                 self.result['remaining_seconds'] = remaining
                 self.result['stage_progress'] = progress
+                if stage in ('instruction', 'recording', 'processing', 'task_passed'):
+                    self.result['result'] = None
+                    if flow.tasks:
+                        self.result['command'] = flow.tasks[-1]['command']
             self.result['display_available'] = not isinstance(maintenance.display, NullDisplay)
 
     def _read_prompt(self, flow, display, seconds):
@@ -180,8 +191,15 @@ class ChallengeSession:
                     durations = {}
                     with measure_time('Задания: детекция и ключевые точки'):
                         try:
+                            box = None
+                            if settings['processing_mode'] == 'buffered':
+                                with record_duration(durations, 'face_detection'):
+                                    faces = detect_faces(frame.image)
+                                if len(faces) != 1:
+                                    raise ValueError('face_lost' if not faces else 'multiple_faces')
+                                box = faces[0]
                             observation = observe_face(frame.image, frame.timestamp_ns / 1e9, durations,
-                                                       verify_identity=False)
+                                                       verify_identity=False, face_box=box)
                             flow.frame_timing['head_pose'] = observation.head_pose
                         except ValueError as error:
                             if str(error) in ('face_lost', 'landmarks_not_detected'):
@@ -213,20 +231,50 @@ class ChallengeSession:
                         if settings['processing_mode'] == 'buffered':
                             started = flow.stage_started
 
-                            def check():
+                            duration = settings['capture_seconds']
+                            command = flow.command
+
+                            def check_capture():
                                 if self.cancelled.is_set():
                                     raise ObservationRejected('cancelled')
-                                if time.monotonic() >= started + settings['action_timeout']:
-                                    raise ObservationRejected('timeout')
+
+                            def progress_callback(stage, draw, deadline):
+                                # Первый PNG — 25%; остальные меняются только на границах.
+                                shown = 25
+                                def update(fraction):
+                                    nonlocal shown
+                                    step = min(100, max(25, int(fraction * 4) * 25))
+                                    if step > shown:
+                                        draw(step)
+                                        shown = step
+                                    self._publish(flow, stage, round(max(0, deadline-time.monotonic()), 1),
+                                                  min(100, round(fraction*100)))
+                                return update
 
                             flow.last_timestamp = None
-                            self._publish(flow, 'recording')
-                            frames = capture_frames(manager, started, settings['capture_seconds'], check)
-                            show_processing(display, 25)
-                            self._publish(flow, 'processing')
-                            analyze_frames(flow, frames, None, check)
+                            self._publish(flow, 'recording', duration, 0)
+                            frames = capture_frames(manager, started, duration, check_capture,
+                                max_frames=240, max_bytes=192*1024*1024,
+                                on_progress=progress_callback('recording',
+                                    lambda step: show_turn(display, command, step), started+duration))
                             sequence = frames[-1].sequence
-                            del frames
+                            processing_timeout = settings.get('processing_timeout', 15.0)
+                            processing_deadline = time.monotonic() + processing_timeout
+
+                            def check_processing():
+                                check_capture()
+                                if time.monotonic() >= processing_deadline:
+                                    raise ObservationRejected('processing_timeout')
+
+                            show_processing(display, 25)
+                            self._publish(flow, 'processing', processing_timeout, 0)
+                            try:
+                                analyze_frames(flow, frames, None, check_processing,
+                                    analyze_all=settings.get('analyze_all_frames', True),
+                                    on_progress=progress_callback('processing',
+                                        lambda step: show_processing(display, step), processing_deadline))
+                            finally:
+                                del frames
                             if flow.tasks[-1]['result'] == 'PASS':
                                 show_result(display, True)
                                 self._publish(flow, 'task_passed')

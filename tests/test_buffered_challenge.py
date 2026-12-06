@@ -49,6 +49,21 @@ class BufferedTests(unittest.TestCase):
                          [[(10,10,40,40)]]*6 + [[(10,10,40,40),(60,10,40,40)]])
         self.assertEqual(flow.completed, 0)
 
+    def test_all_frames_and_processing_progress(self):
+        flow = self.flow()
+        yaws = [0,.4,.4,.4,.4,0,0]
+        frames = [RecordedFrame(i+1, 1+(i+1)*.067, yaw, 1, 1)
+                  for i, yaw in enumerate(yaws+[0,0,0,0,0])]
+        progress = []
+        with patch('utils.challenge.buffered_challenge.detect_faces', return_value=[(10,10,40,40)]) as detect, \
+                patch('utils.challenge.buffered_challenge.observe_face',
+                      side_effect=lambda image,t,**kw: FaceObservation(t,.3,.3,image)):
+            analyze_frames(flow, frames, (10,10,40,40), lambda: None,
+                           analyze_all=True, on_progress=progress.append, clock=lambda: 10)
+        self.assertEqual(detect.call_count, len(frames))
+        self.assertEqual(flow.tasks[0]['analyzed_frames'], len(frames))
+        self.assertEqual(progress[-1], 1.0)
+
     def test_capture_is_independent_of_detection(self):
         now = [1.0]
         seq = [0]

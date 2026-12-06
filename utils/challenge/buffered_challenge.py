@@ -29,10 +29,12 @@ class RecordedFrame:
     scale_y: float
 
 
-def capture_frames(manager, started, duration, check, *, clock=time.monotonic):
+def capture_frames(manager, started, duration, check, *, clock=time.monotonic,
+                   max_frames=MAX_FRAMES, max_bytes=None, on_progress=None):
     """Читает все новые кадры существующего потока камеры, не запускает модель."""
     end = started + duration
     frames = []
+    buffered_bytes = 0
     sequence = manager.get_last_sequence('primary')
     while clock() < end:
         check()
@@ -54,17 +56,24 @@ def capture_frames(manager, started, duration, check, *, clock=time.monotonic):
             raise ObservationRejected('stale_frame')
         if stamp - (frames[-1].timestamp if frames else started) > MAX_CAPTURE_GAP:
             raise ObservationRejected('capture_gap')
-        if len(frames) >= MAX_FRAMES:
+        if len(frames) >= max_frames:
             raise ObservationRejected('capture_overflow')
         h, w = frame.image.shape[:2]
         scale = min(1.0, MAX_WIDTH/max(w, h))
         width, height = max(1, round(w*scale)), max(1, round(h*scale))
         image = (cv2.resize(frame.image, (width, height), interpolation=cv2.INTER_AREA)
                  if (width, height) != (w, h) else frame.image.copy())
+        buffered_bytes += image.nbytes
+        if max_bytes is not None and buffered_bytes > max_bytes:
+            raise ObservationRejected('capture_overflow')
         frames.append(RecordedFrame(sequence, stamp, image, width/w, height/h))
+        if on_progress is not None:
+            on_progress((stamp-started)/duration)
     check()
     if len(frames) < 3 or end-frames[-1].timestamp > MAX_CAPTURE_GAP:
         raise ObservationRejected('capture_gap')
+    if on_progress is not None:
+        on_progress(1.0)
     return frames
 
 
@@ -77,7 +86,8 @@ def sampled_frames(frames):
             last = frame.timestamp
 
 
-def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=time.monotonic):
+def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=time.monotonic,
+                   analyze_all=False, on_progress=None):
     """Проверяет движение и непрерывность ROI по записанным кадрам.
     
     Свежесть проверена при захвате. В автомат подаются времена захвата,
@@ -86,12 +96,14 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
     task = flow.tasks[-1]
     task['captured_frames'] = len(frames)
     task['capture_seconds'] = frames[-1].timestamp - flow.stage_started
+    selected = frames if analyze_all else list(sampled_frames(frames))
+    task['selected_frames'] = len(selected)
     started = clock()
     previous = initial_box
     analyzed = 0
     last_stamp = None
     try:
-        for frame in sampled_frames(frames):
+        for frame in selected:
             check()
             if last_stamp is not None and frame.timestamp-last_stamp > MAX_CAPTURE_GAP:
                 raise ObservationRejected('capture_gap')
@@ -112,6 +124,8 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
                 flow.feed(face, frame.timestamp)
                 if flow.stage == 'failed':
                     break
+            if on_progress is not None:
+                on_progress(analyzed/len(selected))
         check()
         if task['result'] != 'PASS' or flow.stage == 'failed':
             flow.fail(flow.reason or 'action_not_completed', clock())

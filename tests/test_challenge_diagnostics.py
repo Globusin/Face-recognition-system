@@ -27,8 +27,17 @@ class DiagnosticSettingsTests(unittest.TestCase):
         self.assertEqual(flow.command, 'TURN_LEFT')
         choose.assert_not_called()
 
+    def test_independent_limits_and_full_analysis(self):
+        settings = diagnostic_settings({'action_timeout': 3}, {'capture_seconds': 8,
+                                        'processing_timeout': 20, 'analyze_all_frames': True})
+        self.assertEqual(settings['capture_seconds'], 8)
+        self.assertEqual(settings['processing_timeout'], 20)
+        self.assertGreater(settings['action_timeout'], settings['capture_seconds'])
+        self.assertTrue(settings['analyze_all_frames'])
+
     def test_invalid_options(self):
         for options in ({'command':'BLINK'}, {'count':True}, {'reading_seconds':-1},
-                        {'capture_seconds':100}, {'turn_ratio':0}, []):
+                        {'capture_seconds':100}, {'turn_ratio':0}, {'analyze_all_frames':1},
+                        {'processing_timeout':0}, []):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 diagnostic_settings({}, options)
