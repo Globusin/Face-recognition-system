@@ -23,6 +23,9 @@
                 label="Выполнение, с" thumb-label="always" :disabled="active || busy" />
             <v-switch v-model="options.analyze_all_frames" label="Анализировать все записанные кадры"
                 :disabled="active || busy" hide-details />
+            <v-checkbox v-model="options.record_video" :disabled="active || busy" hide-details
+                label="Сохранить видео с 68 точками (с согласия участника)" />
+            <p v-if="options.record_video" class="text-caption mb-3">Видео лица сохраняется локально на устройстве до ручного удаления. Для точек на каждом кадре включите анализ всех кадров.</p>
             <v-slider v-model="options.processing_timeout" :min="5" :max="30" :step="5"
                 label="Лимит обработки, с" thumb-label="always" :disabled="active || busy" />
             <v-select v-model="options.count" :items="[1, 2, 3]" label="Количество заданий"
@@ -62,6 +65,13 @@
                 {{ result.result === 'PASS' ? 'Задания выполнены · личность не установлена' : reason }}
             </v-alert>
             <span v-if="result.session_id" style="overflow-wrap: anywhere">Сессия: {{ result.session_id }}</span>
+            <div v-if="result.report_available && result.session_id && !active">
+                <v-btn prepend-icon="mdi-download" variant="outlined"
+                    :href="downloadUrl('report')">Скачать JSON</v-btn>
+            </div>
+            <v-alert v-else-if="result.result && result.report_available === false" type="warning" variant="tonal">
+                Отчёт не удалось сохранить
+            </v-alert>
             <div v-for="task in result.tasks || []" :key="task.number" class="d-flex flex-column ga-1">
                 <strong>Задание {{ task.number }} · {{ task.command === 'TURN_LEFT' ? 'Влево' : task.command === 'TURN_RIGHT' ? 'Вправо' : 'Моргание' }}</strong>
                 <span>Реакция: {{ task.reaction_seconds == null ? '—' : task.reaction_seconds.toFixed(2) + ' с' }} · Подтверждение: {{ task.confirmation_seconds == null ? '—' : task.confirmation_seconds.toFixed(2) + ' с' }} · Возврат: {{ task.return_seconds == null ? '—' : task.return_seconds.toFixed(2) + ' с' }}</span>
@@ -70,6 +80,12 @@
                 <span v-if="task.processing_seconds != null">Ознакомление: {{ (task.reading_seconds ?? 0).toFixed(2) }} с · запись: {{ task.capture_seconds.toFixed(2) }} с · обработка: {{ task.processing_seconds.toFixed(2) }} с</span>
                 <span v-if="task.motion_status">{{ motionLabels[task.motion_status] }}</span>
                 <ChallengeMotionChart v-if="task.frame_trace?.length" :task="task" />
+                <div v-if="task.video?.status === 'saved' && result.report_available && !active">
+                    <v-btn prepend-icon="mdi-download" variant="outlined"
+                        :href="downloadUrl('video-' + task.number)">Скачать видео задания {{ task.number }}</v-btn>
+                    <div class="text-caption">{{ task.video.annotated_frames }} / {{ task.video.frames }} кадров с точками · AVI</div>
+                </div>
+                <span v-else-if="task.video?.status === 'error'" class="text-caption">Не удалось сохранить видео задания</span>
             </div>
             <div v-if="result.reason === 'stale_frame' && result.frame_timing" class="d-flex flex-column ga-2">
                 <span>Причина: {{ timingReason }}</span>
@@ -101,12 +117,12 @@ const reasons = {
 };
 export default {
     components: { ChallengeMotionChart },
-    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15 }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15, record_video: false }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
         motionLabels() { return { threshold_not_crossed: 'Порог поворота не пересечён', turn_not_held: 'Поворот не удержан достаточно долго', return_not_detected: 'Возврат не обнаружен', interrupted: 'Анализ прерван' }; },
         observationLabel() {
-            if (['instruction', 'recording', 'processing', 'task_passed'].includes(this.result.stage)) return this.instruction;
+            if (['instruction', 'recording', 'processing', 'saving_video', 'task_passed'].includes(this.result.stage)) return this.instruction;
             if (this.result.observation_status === 'action_detected' && this.result.command !== 'BLINK') {
                 return `Голова повёрнута ${this.result.command === 'TURN_LEFT' ? 'влево' : 'вправо'} · удерживайте положение`;
             }
@@ -131,7 +147,7 @@ export default {
                 observation_too_old: 'Кадр устарел после обработки', non_increasing_observation_timestamp: 'Время наблюдения не увеличилось',
                 observation_gap_exceeded: 'Превышен интервал между наблюдениями' })[this.result.frame_timing.failure] || this.result.frame_timing.failure;
         },
-        active() { return ['starting', 'baseline', 'prompt', 'action', 'return', 'instruction', 'recording', 'processing', 'task_passed'].includes(this.result.stage); },
+        active() { return ['starting', 'baseline', 'prompt', 'action', 'return', 'instruction', 'recording', 'processing', 'saving_video', 'task_passed'].includes(this.result.stage); },
         preparationReason() {
             return ({ eyes_not_open: 'Не выполнены условия открытия глаз', head_not_straight: 'Голова не в исходном положении',
                 collecting: 'Накопление исходных наблюдений', face_lost: 'Ожидание лица',
@@ -141,6 +157,7 @@ export default {
             if (this.result.stage === 'instruction') return 'Прочитайте: ' + (instructions[this.result.command] || '') + ' и обратно. Ждите сигнала';
             if (this.result.stage === 'recording') return (instructions[this.result.command] || '') + (this.result.command === 'BLINK' ? '' : ' и обратно');
             if (this.result.stage === 'processing') return 'Обработка… Смотрите прямо';
+            if (this.result.stage === 'saving_video') return 'Сохранение диагностического видео…';
             if (this.result.stage === 'task_passed') return 'Задание выполнено';
             if (this.result.stage === 'baseline') return 'Смотрите прямо, держите глаза открытыми';
             if (this.result.stage === 'return') return 'Вернитесь в исходное положение';
@@ -159,6 +176,7 @@ export default {
         }).catch(() => {});
     },
     methods: {
+        downloadUrl(kind) { return '/api/challenge/download/' + encodeURIComponent(this.result.session_id) + '/' + encodeURIComponent(kind); },
         async request(path, body, signal) {
             const response = await fetch(`/api/challenge/${path}`, body === undefined ? { signal } : {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal

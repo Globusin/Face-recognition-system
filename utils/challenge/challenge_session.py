@@ -338,7 +338,7 @@ class ChallengeSession:
                 display.show_state(DisplayState.STANDBY)
             except Exception as error:
                 log_error(f'Проверка заданий: не удалось восстановить TFT после заданий: {type(error).__name__}: {error}')
-            self._publish(flow)
+            report_available = False
             if self.session_id is not None:
                 report = flow.snapshot(time.monotonic())
                 report.update(version=3, session_id=self.session_id, created_at=created_at,
@@ -351,9 +351,13 @@ class ChallengeSession:
                     folder = PROJECT_ROOT / 'data' / 'challenge_checks'
                     folder.mkdir(parents=True, exist_ok=True)
                     write_json(folder / f'{self.session_id}.json', report)
+                    report_available = True
                     log_info(f'Проверка заданий: сохранён отчёт {self.session_id}.json')
-                except OSError as error:
+                except (OSError, ValueError) as error:
                     log_error(f'Проверка заданий: не удалось сохранить отчёт: {error}')
+            self._publish(flow)
+            with self.lock:
+                self.result['report_available'] = report_available
             flow.anchor = None
             flow.neutral_samples.clear()
             with maintenance.lock:

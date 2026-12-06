@@ -2,6 +2,7 @@
 from flask import Flask, Response, jsonify, request, session, send_from_directory
 from datetime import timedelta
 import os
+import re
 import sys
 from functools import wraps
 from pathlib import Path
@@ -28,6 +29,7 @@ from utils.access.policy_store import (
 from utils.access.status import authentication_service
 from utils.common.config_loader import load_config
 from utils.common.logger import log_error
+from utils.paths import PROJECT_ROOT
 
 app = Flask(__name__)
 app.secret_key = os.urandom(24)
@@ -110,6 +112,28 @@ def calibration_status():
 @app.get('/api/challenge/status')
 def challenge_status():
     return jsonify(challenge_session.status())
+
+
+@app.get('/api/challenge/download/<session_id>/<kind>')
+def challenge_download(session_id, kind):
+    # protect_api уже требует HTTPS и авторизацию администратора.
+    if not re.fullmatch(r'[0-9a-f]{32}', session_id):
+        return jsonify(message='Неизвестная сессия'), 404
+    folder = PROJECT_ROOT / 'data' / 'challenge_checks'
+    report = folder / f'{session_id}.json'
+    if not report.is_file() or report.is_symlink():
+        return jsonify(message='Отчёт ещё не сохранён или отсутствует'), 404
+    if kind == 'report':
+        path, mimetype = report, 'application/json'
+    elif re.fullmatch(r'video-[1-3]', kind):
+        path = folder / f'{session_id}_task_{kind[-1]}.avi'
+        mimetype = 'video/x-msvideo'
+    else:
+        return jsonify(message='Неизвестный тип файла'), 404
+    if not path.is_file() or path.is_symlink():
+        return jsonify(message='Файл отсутствует'), 404
+    return send_from_directory(folder, path.name, as_attachment=True,
+                               mimetype=mimetype, max_age=0)
 
 
 @app.post('/api/challenge/<action>')

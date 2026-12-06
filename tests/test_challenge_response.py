@@ -406,6 +406,34 @@ class ChallengeSessionTests(unittest.TestCase):
         self.assertFalse(gate.requested.is_set())
         self.assertFalse(gate.challenge_running.is_set())
 
+    def test_downloads_require_admin_and_completed_report(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.app import app
+        client = app.test_client()
+        sid = 'a'*32
+        url = f'/api/challenge/download/{sid}/'
+        self.assertEqual(client.get(url+'report', base_url='http://localhost').status_code, 403)
+        with patch('src.app.authorize_admin', return_value=({'message': 'denied'}, 401)):
+            self.assertEqual(client.get(url+'video-1').status_code, 401)
+        with TemporaryDirectory() as root, patch('src.app.PROJECT_ROOT', Path(root)), \
+                patch('src.app.authorize_admin', return_value=None):
+            folder = Path(root)/'data'/'challenge_checks'
+            folder.mkdir(parents=True)
+            video = folder/f'{sid}_task_1.avi'
+            video.write_bytes(b'avi')
+            self.assertEqual(client.get(url+'video-1').status_code, 404)
+            (folder/f'{sid}.json').write_text('{}')
+            for kind, content in (('report', b'{}'), ('video-1', b'avi')):
+                with client.get(url+kind) as response:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.data, content)
+                    self.assertIn('attachment', response.headers['Content-Disposition'])
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            self.assertEqual(client.get(url+'video-2').status_code, 404)
+            self.assertEqual(client.get(url+'other').status_code, 404)
+            self.assertEqual(client.get('/api/challenge/download/not-a-session/report').status_code, 404)
+
     def test_api_requires_https_admin_and_does_not_authenticate(self):
         from src.app import app
         client = app.test_client()
