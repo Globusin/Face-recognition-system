@@ -86,6 +86,23 @@ echo "Установка модели детектора YuNet"
 echo "Установка модели SFace"
 "$VENV_PYTHON" "$PROJECT_DIR/scripts/install_sface.py"
 
+# MediaPipe — дополнительная модель для Challenge-Response.
+# Только готовый wheel, без установки второго OpenCV и сборки на Pi.
+echo "Установка MediaPipe Face Landmarker"
+if [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "x86_64" ]; then
+    if "$VENV_PYTHON" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps mediapipe==1.3.0 && \
+       sudo apt-get install -y libportaudio2 && \
+       "$VENV_PYTHON" -m pip install --disable-pip-version-check absl-py certifi flatbuffers matplotlib sounddevice && \
+       "$VENV_PYTHON" "$PROJECT_DIR/scripts/install_mediapipe.py"; then
+        echo "MediaPipe Face Landmarker установлен"
+    else
+        echo "ПРЕДУПРЕЖДЕНИЕ: MediaPipe не установлен или не прошёл проверку загрузки модели" >&2
+        echo "Для Challenge-Response оставьте dlib; проверьте ошибки выше и повторите setup.sh" >&2
+    fi
+else
+    echo "ПРЕДУПРЕЖДЕНИЕ: установка MediaPipe пропущена для архитектуры $(uname -m)" >&2
+fi
+
 mapfile -t DB_SETTINGS < <(
     "$VENV_PYTHON" - "$PROJECT_DIR/config.yaml" <<'PY'
 import sys
