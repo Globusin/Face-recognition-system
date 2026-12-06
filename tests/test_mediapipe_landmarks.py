@@ -1,0 +1,98 @@
+import unittest
+from unittest.mock import patch, Mock
+from types import SimpleNamespace
+import json
+
+import numpy as np
+
+from utils.challenge.challenge_response import observe_face, challenge_settings, ChallengeFlow, FaceObservation
+from utils.challenge.mediapipe_landmarks import (
+    LEFT_EYE, RIGHT_EYE, NOSE, CHIN, MOUTH, mesh_geometry, check_mesh_roi,
+    native_pose, detect_mesh, LandmarkBackendUnavailable,
+)
+from utils.challenge.buffered_challenge import analyze_frames, RecordedFrame
+
+
+def sample_mesh(nose_x=100):
+    points = np.tile([100., 90.], (478, 1))
+    eye = np.array([[60,70],[65,66],[75,66],[80,70],[75,74],[65,74]], float)
+    points[list(LEFT_EYE)] = eye
+    points[list(RIGHT_EYE)] = eye + [60,0]
+    points[NOSE] = [nose_x,90]
+    points[CHIN] = [100,145]
+    points[list(MOUTH)] = [[80,115],[120,115]]
+    points[10] = [100,40]
+    points[234] = [45,90]
+    points[454] = [155,90]
+    return points
+
+
+class MediaPipeTests(unittest.TestCase):
+    def test_geometry_and_direction(self):
+        left, right, yaw, pose = mesh_geometry(sample_mesh(100))
+        self.assertAlmostEqual(left, .4)
+        self.assertAlmostEqual(right, .4)
+        self.assertAlmostEqual(yaw, 0)
+        self.assertAlmostEqual(mesh_geometry(sample_mesh(118))[2], .3)
+        self.assertAlmostEqual(mesh_geometry(sample_mesh(82))[2], -.3)
+        self.assertEqual(pose.shape, (6,2))
+
+    def test_roi_mismatch_rejected(self):
+        check_mesh_roi(sample_mesh(), (30,160,150,40))
+        with self.assertRaisesRegex(ValueError, 'landmarks_not_detected'):
+            check_mesh_roi(sample_mesh(), (0,20,20,0))
+
+    def test_observe_returns_all_points_without_embedding(self):
+        with patch('utils.challenge.mediapipe_landmarks.detect_mesh',
+                   return_value=(sample_mesh(), np.eye(4))), \
+                patch('utils.challenge.mediapipe_landmarks.estimate_head_pose',
+                      return_value={'status':'estimated'}) as pose:
+            result = observe_face(np.zeros((180,200,3), np.uint8), 1.,
+                                  verify_identity=False, face_box=(40,30,120,120),
+                                  landmark_backend='mediapipe', include_landmarks=True)
+        self.assertIsNone(result.embedding)
+        self.assertEqual(len(result.landmarks), 478)
+        self.assertEqual(result.mesh_pose['matrix'], np.eye(4).tolist())
+        self.assertEqual(pose.call_args.kwargs['image_points'].shape, (6,2))
+        json.dumps(result.mesh_pose, allow_nan=False)
+
+    def test_no_fallback_when_backend_unavailable(self):
+        with patch('utils.challenge.mediapipe_landmarks.detect_mesh',
+                   side_effect=LandmarkBackendUnavailable('unavailable')):
+            with self.assertRaises(LandmarkBackendUnavailable):
+                observe_face(np.zeros((180,200,3), np.uint8), 1.,
+                             verify_identity=False, face_box=(40,30,120,120),
+                             landmark_backend='mediapipe')
+
+    def test_missing_multiple_and_invalid_mesh(self):
+        import utils.challenge.mediapipe_landmarks as module
+        detector = Mock()
+        mp = SimpleNamespace(Image=Mock(), ImageFormat=SimpleNamespace(SRGB=1))
+        rgb = np.zeros((180,200,3), np.uint8)
+        for faces, reason in (([], 'face_lost'), ([[],[]], 'multiple_faces'),
+                              ([[SimpleNamespace(x=.5,y=.5)]], 'landmarks_not_detected')):
+            detector.detect.return_value = SimpleNamespace(face_landmarks=faces,
+                                                           facial_transformation_matrixes=[])
+            with patch.object(module, 'preload'), patch.object(module, '_detector', detector), \
+                    patch.object(module, '_mp', mp):
+                with self.assertRaisesRegex(ValueError, reason):
+                    detect_mesh(rgb)
+
+    def test_buffered_analysis_propagates_backend(self):
+        flow = ChallengeFlow(challenge_settings({'count':1,'landmark_backend':'mediapipe'}),
+                             now=0, verify_identity=False, diagnostic_command='TURN_LEFT')
+        for t in (0,.3,.7):
+            flow.feed(FaceObservation(t,.3,.3,0.), t)
+        flow.acknowledge_prompt(1.)
+        frames = [RecordedFrame(i+1, 1+(i+1)*.1, yaw, 1, 1)
+                  for i,yaw in enumerate([0,.4,.4,.4,.4,0,0])]
+        def observe(image, timestamp, **kwargs):
+            self.assertEqual(kwargs['landmark_backend'], 'mediapipe')
+            return FaceObservation(timestamp,.3,.3,image,mesh_pose=native_pose(np.eye(4)))
+        with patch('utils.challenge.buffered_challenge.detect_faces', return_value=[(10,10,40,40)]), \
+                patch('utils.challenge.buffered_challenge.observe_face', side_effect=observe):
+            analyze_frames(flow, frames, None, lambda: None, analyze_all=True,
+                           record_trace=True, clock=lambda: 10.)
+        self.assertEqual(flow.tasks[0]['landmark_backend'], 'mediapipe')
+        self.assertEqual(flow.tasks[0]['frame_trace'][0]['mesh_pose']['status'], 'estimated')
+        self.assertEqual(flow.tasks[0]['result'], 'PASS')

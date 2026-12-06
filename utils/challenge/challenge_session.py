@@ -220,7 +220,7 @@ class ChallengeSession:
                                       if settings['landmark_backend'] != 'dlib' else {})
                             observation = observe_face(frame.image, frame.timestamp_ns / 1e9, durations,
                                                        verify_identity=False, face_box=box, **kwargs)
-                            flow.frame_timing['mesh_pose'] = observation.mesh_pose
+                            flow.frame_timing['mesh_pose'] = getattr(observation, 'mesh_pose', None)
                             flow.frame_timing['head_pose'] = observation.head_pose
                             flow.frame_timing['left_ear'] = float(observation.left_eye)
                             flow.frame_timing['right_ear'] = float(observation.right_eye)

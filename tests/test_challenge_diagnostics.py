@@ -37,6 +37,18 @@ class DiagnosticSettingsTests(unittest.TestCase):
         self.assertGreater(settings['action_timeout'], settings['capture_seconds'])
         self.assertTrue(settings['analyze_all_frames'])
 
+    def test_landmark_backend_can_be_selected_only_for_this_experiment(self):
+        config = {'landmark_backend': 'dlib'}
+        self.assertEqual(diagnostic_settings(config, {'landmark_backend': 'mediapipe'})['landmark_backend'],
+                         'mediapipe')
+        self.assertEqual(challenge_settings(config)['landmark_backend'], 'dlib')
+        self.assertEqual(challenge_settings({'landmark_backend':'mediapipe'})['landmark_backend'],
+                         'mediapipe')
+        with self.assertRaises(ValueError):
+            challenge_settings({'landmark_backend': 'unknown'})
+        with self.assertRaises(ValueError):
+            diagnostic_settings(config, {'landmark_backend': 'unknown'})
+
     def test_invalid_options(self):
         for options in ({'command':'BLINK'}, {'count':True}, {'reading_seconds':-1},
                         {'capture_seconds':100}, {'turn_ratio':0}, {'analyze_all_frames':1},

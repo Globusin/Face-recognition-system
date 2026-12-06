@@ -160,7 +160,7 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
                 right = float(face.right_eye)
                 entry['head_pose'] = face.head_pose
                 entry['landmark_backend'] = backend
-                entry['mesh_pose'] = face.mesh_pose
+                entry['mesh_pose'] = getattr(face, 'mesh_pose', None)
                 if math.isfinite(left):
                     entry.update(left_ear=left, left_ear_ratio=left/float(flow.baseline[0]))
                 if math.isfinite(right):
