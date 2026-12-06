@@ -77,15 +77,22 @@ def wait_for_measurement_pair(manager, limits, selection):
 
 
 def extract_face_points(image):
-    # Модели уже входят в face_recognition и загружаются библиотекой один раз
+    # Общий детектор монитора: backend из конфигурации, без скрытого fallback на HOG.
     import face_recognition
+    from utils.capture.video_capture import detect_faces
 
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-    locations = face_recognition.face_locations(rgb, number_of_times_to_upsample=0, model='hog')
-    if len(locations) != 1:
+    faces = detect_faces(image)
+    if len(faces) != 1:
         raise ValueError('В каждой камере должно быть ровно одно лицо')
 
-    landmarks = face_recognition.face_landmarks(rgb, face_locations=locations, model='large')
+    # Детектор возвращает (x, y, w, h) исходного кадра, dlib ожидает (top, right, bottom, left).
+    x, y, w, h = map(int, faces[0])
+    height, width = image.shape[:2]
+    if not (0 <= x < x+w <= width and 0 <= y < y+h <= height):
+        raise ValueError('Некорректная область лица')
+    location = (y, x+w, y+h, x)
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    landmarks = face_recognition.face_landmarks(rgb, face_locations=[location], model='large')
     if len(landmarks) != 1:
         raise ValueError('Не удалось получить точки лица')
 

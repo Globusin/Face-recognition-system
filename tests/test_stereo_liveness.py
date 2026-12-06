@@ -1,5 +1,6 @@
 """Классификатор объёма лица и диагностический замер без оборудования"""
 
+import sys
 import threading
 import time
 import unittest
@@ -22,7 +23,7 @@ from utils.stereo.stereo_liveness import (
     measure_pair,
     rule_based_classifier,
 )
-from utils.stereo.two_view_pad import DEFAULT_LIMITS
+from utils.stereo.two_view_pad import DEFAULT_LIMITS, extract_face_points, LANDMARK_GROUPS, GROUP_LENGTHS
 
 
 def inspection(status='measured', dense=None, reason=None, **metrics):
@@ -34,6 +35,53 @@ def inspection(status='measured', dense=None, reason=None, **metrics):
         result.pop('metrics')
         result['reason'] = reason or 'Геометрия не измерена'
     return result
+
+
+class StereoFaceDetectorTests(unittest.TestCase):
+    def test_configured_detector_roi_and_original_coordinates(self):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        image[0, 0] = (10, 20, 30)
+        groups = {}
+        expected = []
+        for name, count in zip(LANDMARK_GROUPS, GROUP_LENGTHS):
+            group = [(500+i, 300+i) for i in range(len(expected), len(expected)+count)]
+            groups[name] = group
+            expected.extend(group)
+        model = Mock()
+        model.face_landmarks.return_value = [groups]
+        with patch.dict(sys.modules, {'face_recognition': model}), \
+                patch('utils.capture.video_capture.detect_faces', return_value=[(400, 200, 300, 350)]) as detect:
+            points = extract_face_points(image)
+        self.assertIs(detect.call_args.args[0], image)
+        model.face_locations.assert_not_called()
+        rgb = model.face_landmarks.call_args.args[0]
+        self.assertEqual(tuple(rgb[0, 0]), (30, 20, 10))
+        self.assertEqual(model.face_landmarks.call_args.kwargs,
+                         {'face_locations': [(200, 700, 550, 400)], 'model': 'large'})
+        np.testing.assert_array_equal(points, expected)
+        self.assertEqual(points.shape, (31, 2))
+
+    def test_rejects_empty_multiple_or_invalid_roi_without_landmarks(self):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for boxes in ([], [(10, 10, 100, 100), (200, 10, 100, 100)],
+                      [(1200, 10, 100, 100)]):
+            model = Mock()
+            with self.subTest(boxes=boxes), patch.dict(sys.modules, {'face_recognition': model}), \
+                    patch('utils.capture.video_capture.detect_faces', return_value=boxes):
+                with self.assertRaises(ValueError):
+                    extract_face_points(image)
+            model.face_locations.assert_not_called()
+            model.face_landmarks.assert_not_called()
+
+    def test_detector_failure_does_not_fall_back_to_hog(self):
+        from utils.capture.camera_manager import CameraError
+        model = Mock()
+        with patch.dict(sys.modules, {'face_recognition': model}), \
+                patch('utils.capture.video_capture.detect_faces', side_effect=CameraError('YuNet unavailable')):
+            with self.assertRaises(CameraError):
+                extract_face_points(np.zeros((720, 1280, 3), dtype=np.uint8))
+        model.face_locations.assert_not_called()
+        model.face_landmarks.assert_not_called()
 
 
 class ClassifierTests(unittest.TestCase):
