@@ -83,7 +83,7 @@ export default {
     computed: {
         reasonLabels() { return reasons; },
         observationLabel() {
-            if (['recording', 'processing', 'task_passed'].includes(this.result.stage)) return this.instruction;
+            if (['instruction', 'recording', 'processing', 'task_passed'].includes(this.result.stage)) return this.instruction;
             if (this.result.observation_status === 'action_detected' && this.result.command !== 'BLINK') {
                 return `Голова повёрнута ${this.result.command === 'TURN_LEFT' ? 'влево' : 'вправо'} · удерживайте положение`;
             }
@@ -108,13 +108,14 @@ export default {
                 observation_too_old: 'Кадр устарел после обработки', non_increasing_observation_timestamp: 'Время наблюдения не увеличилось',
                 observation_gap_exceeded: 'Превышен интервал между наблюдениями' })[this.result.frame_timing.failure] || this.result.frame_timing.failure;
         },
-        active() { return ['starting', 'baseline', 'prompt', 'action', 'return', 'recording', 'processing', 'task_passed'].includes(this.result.stage); },
+        active() { return ['starting', 'baseline', 'prompt', 'action', 'return', 'instruction', 'recording', 'processing', 'task_passed'].includes(this.result.stage); },
         preparationReason() {
             return ({ eyes_not_open: 'Не выполнены условия открытия глаз', head_not_straight: 'Голова не в исходном положении',
                 collecting: 'Накопление исходных наблюдений', face_lost: 'Ожидание лица',
                 landmarks_not_detected: 'Ожидание корректных точек лица' })[this.result.diagnostics?.reason] || 'Ожидание наблюдений';
         },
         instruction() {
+            if (this.result.stage === 'instruction') return 'Прочитайте: ' + (instructions[this.result.command] || '') + ' и обратно. Ждите сигнала';
             if (this.result.stage === 'recording') return (instructions[this.result.command] || '') + (this.result.command === 'BLINK' ? '' : ' и обратно');
             if (this.result.stage === 'processing') return 'Обработка… Смотрите прямо';
             if (this.result.stage === 'task_passed') return 'Задание выполнено';

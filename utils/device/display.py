@@ -140,6 +140,9 @@ class Display(ABC):
     def show_state(self, state: DisplayState, detail: Optional[str] = None) -> None:
         """Показывает состояние системы и дополнительную подпись"""
 
+    def show_challenge_image(self, name: str, fallback: str) -> None:
+        self.show_state(DisplayState.CHALLENGE, fallback)
+
     @abstractmethod
     def show_text(
         self,
@@ -214,6 +217,7 @@ class TFTDisplay(Display):
         self._small_font = self._load_caption_font(small_font_size)
         self._caption_font = self._load_caption_font(small_font_size)
         self._image_frames = self._load_image_frames()
+        self._challenge_frames = {}
         self._standby_frame = 0
 
     @staticmethod
@@ -312,6 +316,31 @@ class TFTDisplay(Display):
                      f'{state.value}, поток {threading.current_thread().name}')
         self._render_state(state, detail)
         self._last_state = state
+
+    @serialized_display_output
+    def show_challenge_image(self, name: str, fallback: str) -> None:
+        allowed = {f'{prefix}_{step:03d}.png'
+                   for prefix in ('turn_left', 'turn_right', 'processing')
+                   for step in (25, 50, 75, 100)}
+        allowed.update(('challenge_success.png', 'challenge_failed.png'))
+        if name not in allowed:
+            raise ValueError('Неизвестный кадр TFT')
+        if name not in self._challenge_frames:
+            path = DISPLAY_IMAGE_DIR / 'challenge' / name
+            try:
+                with Image.open(path) as source:
+                    self._challenge_frames[name] = ImageOps.fit(
+                        source.convert('RGB'), (self.width, self.height),
+                        method=Image.Resampling.LANCZOS)
+            except OSError:
+                log_warning(f'Нет изображения TFT: {path}; используется текст')
+                self._challenge_frames[name] = None
+        image = self._challenge_frames[name]
+        if image is None:
+            self._render_state(DisplayState.CHALLENGE, fallback)
+        else:
+            self._driver.image(image)
+        self._last_state = DisplayState.CHALLENGE
 
     def _render_state(self, state, detail):
         # Известную причину отказа важнее показать, чем проигрывать анимацию

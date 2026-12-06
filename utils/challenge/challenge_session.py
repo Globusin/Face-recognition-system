@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from utils.capture.camera_manager import get_camera_manager
 from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
+from utils.challenge.challenge_display import show_turn, show_processing, show_result
 from utils.challenge.challenge_response import COMMANDS, ChallengeFlow, challenge_settings, observe_face
 from utils.common.maintenance import maintenance
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
@@ -75,13 +76,30 @@ class ChallengeSession:
             self.cancelled.set()
         return self.status()
 
-    def _publish(self, flow, stage=None):
+    def _publish(self, flow, stage=None, remaining=None, progress=None):
         with self.lock:
             self.result = flow.snapshot(time.monotonic())
             if stage is not None:
                 self.result['stage'] = stage
-                self.result['remaining_seconds'] = None
+                self.result['remaining_seconds'] = remaining
+                self.result['stage_progress'] = progress
             self.result['display_available'] = not isinstance(maintenance.display, NullDisplay)
+
+    def _read_prompt(self, flow, display, seconds):
+        """Отдельное окно ознакомления; кадры до сигнала не засчитываются."""
+        started = time.monotonic()
+        command = BUFFERED_COMMANDS[flow.command]
+        while True:
+            if self.cancelled.is_set():
+                raise ObservationRejected('cancelled')
+            remaining = max(0, started + seconds - time.monotonic())
+            if remaining <= 0:
+                break
+            display.show_state(DisplayState.CHALLENGE,
+                               command + f'\nСтарт через {int(remaining + .999)} с')
+            self._publish(flow, 'instruction', round(remaining, 1))
+            self.cancelled.wait(min(.2, remaining))
+        flow.tasks[-1]['reading_seconds'] = time.monotonic() - started
 
     def _run(self, settings, preparation_mode=False):
         flow = ChallengeFlow(settings, preparation_mode=preparation_mode, verify_identity=False)
@@ -148,10 +166,15 @@ class ChallengeSession:
                                      + json.dumps(flow.frame_timing, ensure_ascii=False))
                     flow.feed(observation, time.monotonic())
                     if flow.stage == 'prompt':
+                        buffered = settings['processing_mode'] == 'buffered'
+                        if buffered:
+                            self._read_prompt(flow, display, settings.get('reading_seconds', 3.0))
                         if flow.tasks:
                             flow.tasks[-1]['prompt_started_s'] = flow.task_time(time.monotonic())
-                        commands = BUFFERED_COMMANDS if settings['processing_mode'] == 'buffered' else COMMANDS
-                        display.show_state(DisplayState.CHALLENGE, commands[flow.command])
+                        if buffered:
+                            show_turn(display, flow.command, 25)
+                        else:
+                            display.show_state(DisplayState.CHALLENGE, COMMANDS[flow.command])
                         # Старые кадры до завершения вывода команды не засчитываются
                         flow.acknowledge_prompt(time.monotonic())
                         last_stage = 'action'
@@ -167,13 +190,13 @@ class ChallengeSession:
                             flow.last_timestamp = None
                             self._publish(flow, 'recording')
                             frames = capture_frames(manager, started, settings['capture_seconds'], check)
-                            display.show_state(DisplayState.CHALLENGE, 'Обработка...\nСмотрите прямо')
+                            show_processing(display, 25)
                             self._publish(flow, 'processing')
                             analyze_frames(flow, frames, None, check)
                             sequence = frames[-1].sequence
                             del frames
                             if flow.tasks[-1]['result'] == 'PASS':
-                                display.show_state(DisplayState.CHALLENGE, 'Задание\nвыполнено')
+                                show_result(display, True)
                                 self._publish(flow, 'task_passed')
                                 self.cancelled.wait(.5)
                             last_stage = None
@@ -196,8 +219,7 @@ class ChallengeSession:
                          + json.dumps(flow.frame_timing, ensure_ascii=False))
             # Сброс дисплея выполняется до возвращения управления монитору
             try:
-                display.show_state(DisplayState.CHALLENGE,
-                                   'Задания\nвыполнены' if flow.stage == 'passed' else 'Проверка\nне пройдена')
+                show_result(display, flow.stage == 'passed')
                 self.cancelled.wait(1)
                 display.show_state(DisplayState.STANDBY)
             except Exception as error:
