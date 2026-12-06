@@ -1,0 +1,34 @@
+import unittest
+from unittest.mock import patch
+
+from utils.challenge.challenge_session import diagnostic_settings
+from utils.challenge.challenge_response import ChallengeFlow, FaceObservation, challenge_settings
+
+
+class DiagnosticSettingsTests(unittest.TestCase):
+    def test_options_are_local(self):
+        config = {'count': 3, 'processing_mode': 'realtime'}
+        settings = diagnostic_settings(config, {'command': 'TURN_LEFT', 'count': 1})
+        self.assertEqual(settings['processing_mode'], 'buffered')
+        self.assertEqual(settings['count'], 1)
+        self.assertEqual(settings['reading_seconds'], 3)
+        self.assertEqual(challenge_settings(config)['count'], 3)
+        self.assertEqual(config['processing_mode'], 'realtime')
+
+    def test_fixed_command_not_available_for_authentication(self):
+        settings = challenge_settings({})
+        with self.assertRaises(ValueError):
+            ChallengeFlow(settings, diagnostic_command='TURN_LEFT')
+        flow = ChallengeFlow(settings, now=0, verify_identity=False,
+                             diagnostic_command='TURN_LEFT')
+        with patch('utils.challenge.challenge_response.secrets.choice') as choose:
+            for t in (0, .3, .7):
+                flow.feed(FaceObservation(t, .3, .3, 0), t)
+        self.assertEqual(flow.command, 'TURN_LEFT')
+        choose.assert_not_called()
+
+    def test_invalid_options(self):
+        for options in ({'command':'BLINK'}, {'count':True}, {'reading_seconds':-1},
+                        {'capture_seconds':100}, {'turn_ratio':0}, []):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                diagnostic_settings({}, options)

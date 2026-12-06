@@ -119,7 +119,8 @@ def challenge_action(action):
     if not isinstance(data, dict):
         return jsonify(message='Неверный формат запроса'), 400
     if action == 'start':
-        return jsonify(challenge_session.start(data.get('consent_confirmed'), data.get('preparation_mode', False)))
+        return jsonify(challenge_session.start(data.get('consent_confirmed'), data.get('preparation_mode', False),
+                                               data.get('options')))
     if action == 'cancel':
         return jsonify(challenge_session.cancel(data.get('session_id')))
     return jsonify(message='Неизвестная команда'), 404

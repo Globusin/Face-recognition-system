@@ -164,7 +164,11 @@ def observe_face(image, timestamp, durations=None, *, verify_identity=True, face
 class ChallengeFlow:
     """Конечный автомат не зависит от камеры, TFT и HTTP"""
 
-    def __init__(self, settings, now=None, *, preparation_mode=False, verify_identity=True):
+    def __init__(self, settings, now=None, *, preparation_mode=False, verify_identity=True,
+                 diagnostic_command='random'):
+        if diagnostic_command not in ('random', *ACTIVE_COMMANDS) or (verify_identity and diagnostic_command != 'random'):
+            raise ValueError('Фиксированная команда доступна только в диагностике')
+        self.diagnostic_command = diagnostic_command
         self.settings = settings
         self.started = time.monotonic() if now is None else now
         self.stage_started = self.started
@@ -312,7 +316,8 @@ class ChallengeFlow:
                 self.baseline = np.median([[item.left_eye, item.right_eye, item.yaw]
                                            for item in self.neutral_samples], axis=0)
                 # Команда выбирается лишь после нейтрального положения
-                self.command = secrets.choice(ACTIVE_COMMANDS)
+                self.command = (secrets.choice(ACTIVE_COMMANDS) if self.diagnostic_command == 'random'
+                                else self.diagnostic_command)
                 # Создаём запись задания, измерения заполнятся во время выполнения
                 task = dict(
                     number=self.completed + 1,

@@ -14,6 +14,16 @@
             label="Участник согласен на проверку лица" />
         <v-switch v-model="preparationMode" hide-details :disabled="active || busy"
             label="Настройка исходного положения · без таймаута подготовки" />
+        <v-card variant="outlined" class="pa-3">
+            <v-select v-model="options.command" :items="commands" label="Тип задания"
+                :disabled="active || busy" />
+            <v-slider v-model="options.reading_seconds" :min="0" :max="5" :step="1"
+                label="Ознакомление, с" thumb-label="always" :disabled="active || busy" />
+            <v-slider v-model="options.capture_seconds" :min="2" :max="4" :step="1"
+                label="Выполнение, с" thumb-label="always" :disabled="active || busy" />
+            <v-select v-model="options.count" :items="[1, 2, 3]" label="Количество заданий"
+                :disabled="active || busy" hide-details />
+        </v-card>
         <div class="d-flex flex-wrap ga-3">
             <v-btn prepend-icon="mdi-play" :disabled="active || !consent || busy" @click="start">Начать проверку</v-btn>
             <v-btn prepend-icon="mdi-stop" variant="outlined" :disabled="!active || busy" @click="cancel">Остановить</v-btn>
@@ -79,7 +89,7 @@ const reasons = {
     action_not_completed: 'Движение не подтверждено'
 };
 export default {
-    data() { return { consent: false, preparationMode: false, busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4 }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
         observationLabel() {
@@ -155,7 +165,7 @@ export default {
             } catch (error) { if (!this.disposed && error.name !== 'AbortError') this.error = error.message; }
             finally { if (!this.disposed) this.timer = setTimeout(() => this.poll(), 300); }
         },
-        async start() { await this.command('start', { consent_confirmed: this.consent, preparation_mode: this.preparationMode }); },
+        async start() { await this.command('start', { consent_confirmed: this.consent, preparation_mode: this.preparationMode, options: { ...this.options } }); },
         async cancel() { await this.command('cancel', { session_id: this.result.session_id }); },
         async command(action, body) {
             this.busy = true; this.error = ''; this.controller?.abort();

@@ -10,7 +10,7 @@ from utils.capture.camera_manager import get_camera_manager
 from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
 from utils.challenge.challenge_display import show_turn, show_processing, show_result
-from utils.challenge.challenge_response import COMMANDS, ChallengeFlow, challenge_settings, observe_face
+from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face
 from utils.common.maintenance import maintenance
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
 from utils.face.face_observations import ObservationRejected
@@ -19,6 +19,34 @@ from utils.stereo.stereo_calibration import calibration_session, write_json
 from utils.common.logger import log_info, log_error
 from utils.common.timing import measure_time
 from utils.paths import PROJECT_ROOT
+
+
+def diagnostic_settings(config, options=None):
+    """Параметры только лабораторного режима; рабочая политика не изменяется."""
+    settings = challenge_settings(config)
+    if options is None:
+        return settings
+    if not isinstance(options, dict):
+        raise ValueError('Некорректные параметры эксперимента')
+    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds'}:
+        raise ValueError('Неизвестный параметр эксперимента')
+    command = options.get('command', 'random')
+    count = options.get('count', 1)
+    reading = options.get('reading_seconds', 3.0)
+    capture = options.get('capture_seconds', 4.0)
+    if command not in ('random', *ACTIVE_COMMANDS):
+        raise ValueError('Неизвестное задание')
+    if type(count) is not int or not 1 <= count <= 3:
+        raise ValueError('Число заданий должно быть от 1 до 3')
+    if type(reading) not in (int, float) or not 0 <= reading <= 5:
+        raise ValueError('Время ознакомления должно быть от 0 до 5 секунд')
+    if type(capture) not in (int, float) or not 2 <= capture <= 4:
+        raise ValueError('Время записи должно быть от 2 до 4 секунд')
+    if capture >= settings['action_timeout']:
+        raise ValueError('Время записи должно быть меньше action_timeout')
+    settings.update(processing_mode='buffered', count=count, reading_seconds=reading,
+                    capture_seconds=capture, diagnostic_command=command)
+    return settings
 
 
 class ChallengeSession:
@@ -35,12 +63,12 @@ class ChallengeSession:
             result['session_id'] = self.session_id
             return result
 
-    def start(self, consent, preparation_mode=False):
+    def start(self, consent, preparation_mode=False, options=None):
         if type(preparation_mode) is not bool:
             raise ValueError('Режим подготовки должен быть true или false')
         if consent is not True:
             raise ValueError('Подтвердите согласие участника')
-        settings = challenge_settings(load_config().get('challenge_response', {}))
+        settings = diagnostic_settings(load_config().get('challenge_response', {}), options)
         # Тот же порядок блокировок, что у калибровки: сначала её lock
         if not calibration_session.lock.acquire(blocking=False):
             raise RuntimeError('Обслуживание камер занято')
@@ -89,20 +117,24 @@ class ChallengeSession:
         """Отдельное окно ознакомления; кадры до сигнала не засчитываются."""
         started = time.monotonic()
         command = BUFFERED_COMMANDS[flow.command]
+        shown = None
         while True:
             if self.cancelled.is_set():
                 raise ObservationRejected('cancelled')
             remaining = max(0, started + seconds - time.monotonic())
             if remaining <= 0:
                 break
-            display.show_state(DisplayState.CHALLENGE,
-                               command + f'\nСтарт через {int(remaining + .999)} с')
+            whole_seconds = int(remaining + .999)
+            if whole_seconds != shown:
+                display.show_state(DisplayState.CHALLENGE, command + f'\nСтарт через {whole_seconds} с')
+                shown = whole_seconds
             self._publish(flow, 'instruction', round(remaining, 1))
             self.cancelled.wait(min(.2, remaining))
         flow.tasks[-1]['reading_seconds'] = time.monotonic() - started
 
     def _run(self, settings, preparation_mode=False):
-        flow = ChallengeFlow(settings, preparation_mode=preparation_mode, verify_identity=False)
+        flow = ChallengeFlow(settings, preparation_mode=preparation_mode, verify_identity=False,
+                             diagnostic_command=settings.get('diagnostic_command', 'random'))
         created_at = datetime.now(timezone.utc).isoformat()
         display = maintenance.display
         try:
@@ -219,7 +251,11 @@ class ChallengeSession:
                          + json.dumps(flow.frame_timing, ensure_ascii=False))
             # Сброс дисплея выполняется до возвращения управления монитору
             try:
-                show_result(display, flow.stage == 'passed')
+                if settings['processing_mode'] == 'buffered':
+                    show_result(display, flow.stage == 'passed')
+                else:
+                    display.show_state(DisplayState.CHALLENGE,
+                        'Задания\nвыполнены' if flow.stage == 'passed' else 'Проверка\nне пройдена')
                 self.cancelled.wait(1)
                 display.show_state(DisplayState.STANDBY)
             except Exception as error:
