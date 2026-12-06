@@ -1,6 +1,7 @@
 """Запись движения отдельно от детекции и анализа (только RAM)."""
 
 import time
+import math
 from dataclasses import dataclass
 
 import cv2
@@ -87,7 +88,7 @@ def sampled_frames(frames):
 
 
 def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=time.monotonic,
-                   analyze_all=False, on_progress=None):
+                   analyze_all=False, on_progress=None, record_trace=False):
     """Проверяет движение и непрерывность ROI по записанным кадрам.
     
     Свежесть проверена при захвате. В автомат подаются времена захвата,
@@ -98,6 +99,14 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
     task['capture_seconds'] = frames[-1].timestamp - flow.stage_started
     selected = frames if analyze_all else list(sampled_frames(frames))
     task['selected_frames'] = len(selected)
+    trace = [] if record_trace else None
+    if trace is not None:
+        task['frame_trace'] = trace
+        task['turn_ratio'] = flow.settings['turn_ratio']
+        task['neutral_ratio'] = flow.settings['neutral_ratio']
+    capture_start = flow.stage_started
+    baseline = float(flow.baseline[2])
+    direction = 1 if task['command'] == 'TURN_LEFT' else -1
     started = clock()
     previous = initial_box
     analyzed = 0
@@ -108,7 +117,17 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             if last_stamp is not None and frame.timestamp-last_stamp > MAX_CAPTURE_GAP:
                 raise ObservationRejected('capture_gap')
             last_stamp = frame.timestamp
+            entry = None
+            if trace is not None:
+                entry = dict(sequence=frame.sequence, time_s=frame.timestamp-capture_start,
+                             stage_before=flow.stage, yaw_ratio=None, yaw_delta=None,
+                             active=None, neutral=None, hold_seconds=None, error=None)
+                trace.append(entry)
+            detection_started = time.perf_counter()
             faces = detect_faces(frame.image)
+            if entry is not None:
+                entry['detection_ms'] = (time.perf_counter()-detection_started)*1000
+                entry['face_count'] = len(faces)
             if len(faces) != 1:
                 raise ObservationRejected('face_lost' if not faces else 'multiple_faces')
             box = faces[0]
@@ -117,13 +136,33 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             if previous is not None and box_overlap(previous, original) < min_overlap:
                 raise ObservationRejected('track_changed')
             previous = original
-            face = observe_face(frame.image, frame.timestamp, verify_identity=False, face_box=box)
+            durations = {} if entry is not None else None
+            if entry is None:
+                face = observe_face(frame.image, frame.timestamp, verify_identity=False, face_box=box)
+            else:
+                face = observe_face(frame.image, frame.timestamp, durations=durations,
+                                    verify_identity=False, face_box=box)
+                entry['stages_ms'] = {name: sum(values) for name, values in durations.items()}
+                yaw = float(face.yaw)
+                left = float(face.left_eye)
+                right = float(face.right_eye)
+                if all(math.isfinite(v) for v in (yaw, left, right)):
+                    delta = yaw-baseline
+                    eyes_open = (left >= flow.baseline[0]*flow.settings['open_ratio']
+                                 and right >= flow.baseline[1]*flow.settings['open_ratio'])
+                    entry.update(yaw_ratio=yaw, yaw_delta=delta, eyes_open=bool(eyes_open),
+                                 active=bool(direction*delta > flow.settings['turn_ratio'] and eyes_open),
+                                 neutral=bool(abs(delta) < flow.settings['neutral_ratio'] and eyes_open))
             check()
             analyzed += 1
             if task['result'] is None and not flow.finished:
                 flow.feed(face, frame.timestamp)
-                if flow.stage == 'failed':
-                    break
+            if entry is not None:
+                entry.update(stage_after=flow.stage, observation_status=flow.observation_status,
+                             hold_seconds=None if flow.action_started is None else
+                             max(0.0, frame.timestamp-flow.action_started))
+            if flow.stage == 'failed':
+                break
             if on_progress is not None:
                 on_progress(analyzed/len(selected))
         check()
@@ -135,7 +174,9 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             task['total_seconds'] = task['finished_s']-task['generated_s']
             flow.stage_started = now
             flow.last_timestamp = None
-    except Exception:
+    except Exception as error:
+        if trace and trace[-1].get('stage_after') is None:
+            trace[-1]['error'] = str(error) if isinstance(error, (ObservationRejected, ValueError)) else type(error).__name__
         # Даже после обнаруженного возврата оставшиеся кадры не могут
         # содержать смену участника или потерю лица.
         if task['result'] == 'PASS':
@@ -145,3 +186,8 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
     finally:
         task['analyzed_frames'] = analyzed
         task['processing_seconds'] = clock()-started
+        if record_trace and task['result'] != 'PASS':
+            task['motion_status'] = ('threshold_not_crossed' if task['first_action_s'] is None else
+                                     'turn_not_held' if task['confirmed_s'] is None else
+                                     'return_not_detected' if task['returned_s'] is None else
+                                     'interrupted')

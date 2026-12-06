@@ -66,6 +66,10 @@
                 <strong>Задание {{ task.number }} · {{ task.command === 'TURN_LEFT' ? 'Влево' : task.command === 'TURN_RIGHT' ? 'Вправо' : 'Моргание' }}</strong>
                 <span>Реакция: {{ task.reaction_seconds == null ? '—' : task.reaction_seconds.toFixed(2) + ' с' }} · Подтверждение: {{ task.confirmation_seconds == null ? '—' : task.confirmation_seconds.toFixed(2) + ' с' }} · Возврат: {{ task.return_seconds == null ? '—' : task.return_seconds.toFixed(2) + ' с' }}</span>
                 <span>Результат: {{ task.result || 'В процессе' }}{{ task.reason ? ' · ' + (reasonLabels[task.reason] || task.reason) : '' }}</span>
+                <span v-if="task.captured_frames != null">Кадры: {{ task.captured_frames }} записано · {{ task.selected_frames ?? '—' }} выбрано · {{ task.analyzed_frames ?? '—' }} обработано</span>
+                <span v-if="task.processing_seconds != null">Ознакомление: {{ (task.reading_seconds ?? 0).toFixed(2) }} с · запись: {{ task.capture_seconds.toFixed(2) }} с · обработка: {{ task.processing_seconds.toFixed(2) }} с</span>
+                <span v-if="task.motion_status">{{ motionLabels[task.motion_status] }}</span>
+                <ChallengeMotionChart v-if="task.frame_trace?.length" :task="task" />
             </div>
             <div v-if="result.reason === 'stale_frame' && result.frame_timing" class="d-flex flex-column ga-2">
                 <span>Причина: {{ timingReason }}</span>
@@ -81,6 +85,7 @@
 </template>
 
 <script>
+import ChallengeMotionChart from './ChallengeMotionChart.vue';
 const instructions = {
     BLINK: 'Моргните двумя глазами', TURN_LEFT: 'Поверните голову влево', TURN_RIGHT: 'Поверните голову вправо'
 };
@@ -95,9 +100,11 @@ const reasons = {
     action_not_completed: 'Движение не подтверждено', processing_timeout: 'Истёк лимит обработки кадров'
 };
 export default {
+    components: { ChallengeMotionChart },
     data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15 }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
+        motionLabels() { return { threshold_not_crossed: 'Порог поворота не пересечён', turn_not_held: 'Поворот не удержан достаточно долго', return_not_detected: 'Возврат не обнаружен', interrupted: 'Анализ прерван' }; },
         observationLabel() {
             if (['instruction', 'recording', 'processing', 'task_passed'].includes(this.result.stage)) return this.instruction;
             if (this.result.observation_status === 'action_detected' && this.result.command !== 'BLINK') {

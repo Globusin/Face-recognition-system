@@ -1,6 +1,9 @@
 """Вывод разных потоков не должен перемешивать команды SPI"""
 
 import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from PIL import Image
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -47,6 +50,21 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(maximum, 1)
         self.assertEqual(driver.image.call_count, 3)
+
+    def test_challenge_asset_is_displayed_without_caption(self):
+        driver = Mock(width=128, height=160)
+        display = TFTDisplay(driver)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'challenge'
+            path.mkdir()
+            Image.new('RGB', (128,160), (10,20,30)).save(path / 'turn_left_025.png')
+            with patch('utils.device.display.DISPLAY_IMAGE_DIR', Path(folder)):
+                display.show_challenge_image('turn_left_025.png', 'fallback')
+                image = driver.image.call_args.args[0]
+                self.assertEqual(image.getpixel((0,0)), (10,20,30))
+                self.assertEqual(image.size, (128,160))
+                display.show_challenge_image('turn_left_050.png', 'fallback')
+                self.assertEqual(driver.image.call_args.args[0].size, (128,160))
 
     def test_driver_error_is_logged_and_lock_is_released(self):
         driver = Mock(width=128, height=160)

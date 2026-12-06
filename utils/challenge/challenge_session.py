@@ -126,9 +126,15 @@ class ChallengeSession:
 
     def _read_prompt(self, flow, display, seconds):
         """Отдельное окно ознакомления; кадры до сигнала не засчитываются."""
-        started = time.monotonic()
         command = BUFFERED_COMMANDS[flow.command]
-        shown = None
+        if self.cancelled.is_set():
+            raise ObservationRejected('cancelled')
+        if seconds > 0:
+            shown = int(seconds + .999)
+            display.show_state(DisplayState.CHALLENGE, command + f'\nСтарт через {shown} с')
+        else:
+            shown = None
+        started = time.monotonic()
         while True:
             if self.cancelled.is_set():
                 raise ObservationRejected('cancelled')
@@ -270,7 +276,7 @@ class ChallengeSession:
                             self._publish(flow, 'processing', processing_timeout, 0)
                             try:
                                 analyze_frames(flow, frames, None, check_processing,
-                                    analyze_all=settings.get('analyze_all_frames', True),
+                                    analyze_all=settings.get('analyze_all_frames', True), record_trace=True,
                                     on_progress=progress_callback('processing',
                                         lambda step: show_processing(display, step), processing_deadline))
                             finally:
@@ -311,7 +317,7 @@ class ChallengeSession:
             self._publish(flow)
             if self.session_id is not None:
                 report = flow.snapshot(time.monotonic())
-                report.update(version=1, session_id=self.session_id, created_at=created_at,
+                report.update(version=2, session_id=self.session_id, created_at=created_at,
                               settings=dict(settings), timestamp_source='read_complete_monotonic',
                               pose_is_estimate=True, diagnostic_only=True,
                               pose_convention='degrees; object_to_camera; Rz(roll)*Ry(yaw)*Rx(pitch); X_right_Y_down_Z_forward',

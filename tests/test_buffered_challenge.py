@@ -59,10 +59,18 @@ class BufferedTests(unittest.TestCase):
                 patch('utils.challenge.buffered_challenge.observe_face',
                       side_effect=lambda image,t,**kw: FaceObservation(t,.3,.3,image)):
             analyze_frames(flow, frames, (10,10,40,40), lambda: None,
-                           analyze_all=True, on_progress=progress.append, clock=lambda: 10)
+                           analyze_all=True, on_progress=progress.append, clock=lambda: 10, record_trace=True)
         self.assertEqual(detect.call_count, len(frames))
         self.assertEqual(flow.tasks[0]['analyzed_frames'], len(frames))
         self.assertEqual(progress[-1], 1.0)
+        trace = flow.tasks[0]['frame_trace']
+        self.assertEqual(len(trace), len(frames))
+        self.assertAlmostEqual(trace[1]['yaw_delta'], .4)
+        self.assertTrue(trace[1]['active'])
+        self.assertFalse(trace[-1]['active'])
+        self.assertTrue(trace[-1]['neutral'])
+        import json
+        json.dumps(trace, allow_nan=False)
 
     def test_capture_is_independent_of_detection(self):
         now = [1.0]
