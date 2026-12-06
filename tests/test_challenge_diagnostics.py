@@ -12,6 +12,8 @@ class DiagnosticSettingsTests(unittest.TestCase):
         self.assertEqual(settings['processing_mode'], 'buffered')
         self.assertEqual(settings['count'], 1)
         self.assertEqual(settings['reading_seconds'], 3)
+        self.assertFalse(settings['record_video'])
+        self.assertTrue(diagnostic_settings({}, {'record_video': True})['record_video'])
         self.assertEqual(challenge_settings(config)['count'], 3)
         self.assertEqual(config['processing_mode'], 'realtime')
 
@@ -38,6 +40,6 @@ class DiagnosticSettingsTests(unittest.TestCase):
     def test_invalid_options(self):
         for options in ({'command':'BLINK'}, {'count':True}, {'reading_seconds':-1},
                         {'capture_seconds':100}, {'turn_ratio':0}, {'analyze_all_frames':1},
-                        {'processing_timeout':0}, []):
+                        {'processing_timeout':0}, {'record_video':1}, []):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 diagnostic_settings({}, options)

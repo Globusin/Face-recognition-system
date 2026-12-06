@@ -55,11 +55,15 @@ class BufferedTests(unittest.TestCase):
         frames = [RecordedFrame(i+1, 1+(i+1)*.067, yaw, 1, 1)
                   for i, yaw in enumerate(yaws+[0,0,0,0,0])]
         progress = []
+        annotations = {}
+        points = tuple((i, i) for i in range(68))
         with patch('utils.challenge.buffered_challenge.detect_faces', return_value=[(10,10,40,40)]) as detect, \
                 patch('utils.challenge.buffered_challenge.observe_face',
-                      side_effect=lambda image,t,**kw: FaceObservation(t,.3,.3,image)):
+                      side_effect=lambda image,t,**kw: FaceObservation(t,.3,.3,image,
+                          head_pose={'status':'estimated', 'yaw_deg':12., 'pitch_deg':0., 'roll_deg':1.},
+                          landmarks=points if kw.get('include_landmarks') else None)):
             analyze_frames(flow, frames, (10,10,40,40), lambda: None,
-                           analyze_all=True, on_progress=progress.append, clock=lambda: 10, record_trace=True)
+                           analyze_all=True, on_progress=progress.append, clock=lambda: 10, record_trace=True, annotations=annotations)
         self.assertEqual(detect.call_count, len(frames))
         self.assertEqual(flow.tasks[0]['analyzed_frames'], len(frames))
         self.assertEqual(progress[-1], 1.0)
@@ -69,7 +73,10 @@ class BufferedTests(unittest.TestCase):
         self.assertAlmostEqual(trace[1]['left_ear'], .3)
         self.assertAlmostEqual(trace[1]['right_ear'], .3)
         self.assertAlmostEqual(trace[1]['left_ear_ratio'], 1.0)
-        self.assertIn('head_pose', trace[1])
+        self.assertEqual(trace[1]['head_pose']['yaw_deg'], 12.)
+        self.assertEqual(len(annotations), len(frames))
+        self.assertEqual(annotations[frames[0].sequence], points)
+        self.assertNotIn('landmarks', trace[1])
         self.assertAlmostEqual(flow.tasks[0]['baseline_right_ear'], .3)
         self.assertTrue(trace[1]['active'])
         self.assertFalse(trace[-1]['active'])

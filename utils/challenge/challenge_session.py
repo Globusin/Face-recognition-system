@@ -1,4 +1,4 @@
-"""Одна диагностическая сессия заданий, без хранения изображений и embeddings"""
+"""Диагностическая сессия заданий: измерения и видео только по согласию, без embeddings."""
 
 import threading
 import time
@@ -10,6 +10,7 @@ from utils.capture.camera_manager import get_camera_manager
 from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
 from utils.challenge.challenge_display import show_turn, show_processing, show_result
+from utils.challenge.diagnostic_video import save_diagnostic_video
 from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face
 from utils.common.maintenance import maintenance
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
@@ -29,7 +30,7 @@ def diagnostic_settings(config, options=None):
         return settings
     if not isinstance(options, dict):
         raise ValueError('Некорректные параметры эксперимента')
-    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout'}:
+    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout', 'record_video'}:
         raise ValueError('Неизвестный параметр эксперимента')
     command = options.get('command', 'random')
     count = options.get('count', 1)
@@ -37,6 +38,7 @@ def diagnostic_settings(config, options=None):
     capture = options.get('capture_seconds', 4.0)
     all_frames = options.get('analyze_all_frames', True)
     processing = options.get('processing_timeout', 15.0)
+    record_video = options.get('record_video', False)
     if command not in ('random', *ACTIVE_COMMANDS):
         raise ValueError('Неизвестное задание')
     if type(count) is not int or not 1 <= count <= 3:
@@ -45,6 +47,8 @@ def diagnostic_settings(config, options=None):
         raise ValueError('Время ознакомления должно быть от 0 до 5 секунд')
     if type(capture) not in (int, float) or not 2 <= capture <= 8:
         raise ValueError('Время записи должно быть от 2 до 8 секунд')
+    if type(record_video) is not bool:
+        raise ValueError('Сохранение видео должно быть true или false')
     if type(all_frames) is not bool:
         raise ValueError('Режим анализа должен быть true или false')
     if type(processing) not in (int, float) or not 5 <= processing <= 30:
@@ -52,6 +56,7 @@ def diagnostic_settings(config, options=None):
     settings.update(processing_mode='buffered', count=count, reading_seconds=reading,
                     capture_seconds=capture, diagnostic_command=command,
                     analyze_all_frames=all_frames, processing_timeout=processing,
+                    record_video=record_video,
                     action_timeout=max(settings['action_timeout'], capture + .5))
     return settings
 
@@ -118,7 +123,7 @@ class ChallengeSession:
                 self.result['stage'] = stage
                 self.result['remaining_seconds'] = remaining
                 self.result['stage_progress'] = progress
-                if stage in ('instruction', 'recording', 'processing', 'task_passed'):
+                if stage in ('instruction', 'recording', 'processing', 'saving_video', 'task_passed'):
                     self.result['result'] = None
                     if flow.tasks:
                         self.result['command'] = flow.tasks[-1]['command']
@@ -276,12 +281,29 @@ class ChallengeSession:
 
                             show_processing(display, 25)
                             self._publish(flow, 'processing', processing_timeout, 0)
+                            task = flow.tasks[-1]
+                            annotations = {} if settings.get('record_video', False) else None
                             try:
                                 analyze_frames(flow, frames, None, check_processing,
                                     analyze_all=settings.get('analyze_all_frames', True), record_trace=True,
+                                    annotations=annotations,
                                     on_progress=progress_callback('processing',
                                         lambda step: show_processing(display, step), processing_deadline))
                             finally:
+                                if annotations is not None:
+                                    video_started = time.monotonic()
+                                    self._publish(flow, 'saving_video')
+                                    try:
+                                        folder = PROJECT_ROOT / 'data' / 'challenge_checks'
+                                        filename = f'{self.session_id}_task_{task["number"]}.avi'
+                                        task['video'] = save_diagnostic_video(
+                                            folder / filename, frames, annotations,
+                                            task.get('frame_trace', []), started)
+                                    except Exception as error:
+                                        task['video'] = dict(status='error', reason='video_write_failed')
+                                        log_error(f'Не удалось сохранить диагностическое видео: {type(error).__name__}: {error}')
+                                    finally:
+                                        task['video']['saving_seconds'] = time.monotonic()-video_started
                                 del frames
                             if flow.tasks[-1]['result'] == 'PASS':
                                 show_result(display, True)
@@ -319,7 +341,7 @@ class ChallengeSession:
             self._publish(flow)
             if self.session_id is not None:
                 report = flow.snapshot(time.monotonic())
-                report.update(version=2, session_id=self.session_id, created_at=created_at,
+                report.update(version=3, session_id=self.session_id, created_at=created_at,
                               settings=dict(settings), timestamp_source='read_complete_monotonic',
                               pose_is_estimate=True, diagnostic_only=True,
                               pose_convention='degrees; object_to_camera; Rz(roll)*Ry(yaw)*Rx(pitch); X_right_Y_down_Z_forward',

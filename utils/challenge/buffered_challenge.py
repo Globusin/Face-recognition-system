@@ -88,7 +88,7 @@ def sampled_frames(frames):
 
 
 def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=time.monotonic,
-                   analyze_all=False, on_progress=None, record_trace=False):
+                   analyze_all=False, on_progress=None, record_trace=False, annotations=None):
     """Проверяет движение и непрерывность ROI по записанным кадрам.
     
     Свежесть проверена при захвате. В автомат подаются времена захвата,
@@ -145,8 +145,11 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             if entry is None:
                 face = observe_face(frame.image, frame.timestamp, verify_identity=False, face_box=box)
             else:
+                kwargs = {'include_landmarks': True} if annotations is not None else {}
                 face = observe_face(frame.image, frame.timestamp, durations=durations,
-                                    verify_identity=False, face_box=box)
+                                    verify_identity=False, face_box=box, **kwargs)
+                if annotations is not None:
+                    annotations[frame.sequence] = face.landmarks
                 entry['stages_ms'] = {name: sum(values) for name, values in durations.items()}
                 yaw = float(face.yaw)
                 left = float(face.left_eye)
