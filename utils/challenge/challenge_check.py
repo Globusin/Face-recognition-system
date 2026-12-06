@@ -54,7 +54,10 @@ def build_challenge_check(config, display, policy, on_progress=None, *, embeddin
     section = config.get('challenge_response', {}) or {}
     try:
         settings = challenge_settings(section)
-    except ValueError as error:
+        if settings['landmark_backend'] == 'mediapipe':
+            from utils.challenge.mediapipe_landmarks import preload
+            preload()
+    except (ValueError, RuntimeError) as error:
         log_error(f'Задания: ошибка конфигурации, проверка недоступна: {error}')
         return UnavailableChallengeCheck(f'challenge_config_error: {error}')
 
@@ -149,11 +152,13 @@ class ChallengeCheck:
                     flow.fail('track_changed', self.clock())
                     break
 
+                kwargs = ({'landmark_backend': self.settings['landmark_backend']}
+                          if self.settings.get('landmark_backend', 'dlib') != 'dlib' else {})
                 face = observe_face(
                     observation.primary.image,
                     observation.primary.timestamp_ns / 1e9,
                     face_box=observation.face_box,
-                    verify_identity=False,
+                    verify_identity=False, **kwargs,
                 )
                 if flow.stage != last_stage:
                     self._show_stage(flow)

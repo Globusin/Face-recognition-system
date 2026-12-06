@@ -30,7 +30,7 @@ def diagnostic_settings(config, options=None):
         return settings
     if not isinstance(options, dict):
         raise ValueError('Некорректные параметры эксперимента')
-    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout', 'record_video'}:
+    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout', 'record_video', 'landmark_backend'}:
         raise ValueError('Неизвестный параметр эксперимента')
     command = options.get('command', 'random')
     count = options.get('count', 1)
@@ -39,6 +39,9 @@ def diagnostic_settings(config, options=None):
     all_frames = options.get('analyze_all_frames', True)
     processing = options.get('processing_timeout', 15.0)
     record_video = options.get('record_video', False)
+    backend = options.get('landmark_backend', settings['landmark_backend'])
+    if backend not in ('dlib', 'mediapipe'):
+        raise ValueError('Неизвестная модель ключевых точек')
     if command not in ('random', *ACTIVE_COMMANDS):
         raise ValueError('Неизвестное задание')
     if type(count) is not int or not 1 <= count <= 3:
@@ -56,7 +59,7 @@ def diagnostic_settings(config, options=None):
     settings.update(processing_mode='buffered', count=count, reading_seconds=reading,
                     capture_seconds=capture, diagnostic_command=command,
                     analyze_all_frames=all_frames, processing_timeout=processing,
-                    record_video=record_video,
+                    record_video=record_video, landmark_backend=backend,
                     action_timeout=max(settings['action_timeout'], capture + .5))
     return settings
 
@@ -81,6 +84,9 @@ class ChallengeSession:
         if consent is not True:
             raise ValueError('Подтвердите согласие участника')
         settings = diagnostic_settings(load_config().get('challenge_response', {}), options)
+        if settings['landmark_backend'] == 'mediapipe':
+            from utils.challenge.mediapipe_landmarks import preload
+            preload()
         # Тот же порядок блокировок, что у калибровки: сначала её lock
         if not calibration_session.lock.acquire(blocking=False):
             raise RuntimeError('Обслуживание камер занято')
@@ -119,6 +125,7 @@ class ChallengeSession:
     def _publish(self, flow, stage=None, remaining=None, progress=None):
         with self.lock:
             self.result = flow.snapshot(time.monotonic())
+            self.result['landmark_backend'] = flow.settings['landmark_backend']
             if stage is not None:
                 self.result['stage'] = stage
                 self.result['remaining_seconds'] = remaining
@@ -209,8 +216,11 @@ class ChallengeSession:
                                 if len(faces) != 1:
                                     raise ValueError('face_lost' if not faces else 'multiple_faces')
                                 box = faces[0]
+                            kwargs = ({'landmark_backend': settings['landmark_backend']}
+                                      if settings['landmark_backend'] != 'dlib' else {})
                             observation = observe_face(frame.image, frame.timestamp_ns / 1e9, durations,
-                                                       verify_identity=False, face_box=box)
+                                                       verify_identity=False, face_box=box, **kwargs)
+                            flow.frame_timing['mesh_pose'] = observation.mesh_pose
                             flow.frame_timing['head_pose'] = observation.head_pose
                             flow.frame_timing['left_ear'] = float(observation.left_eye)
                             flow.frame_timing['right_ear'] = float(observation.right_eye)
@@ -298,7 +308,8 @@ class ChallengeSession:
                                         filename = f'{self.session_id}_task_{task["number"]}.avi'
                                         task['video'] = save_diagnostic_video(
                                             folder / filename, frames, annotations,
-                                            task.get('frame_trace', []), started)
+                                            task.get('frame_trace', []), started,
+                                            landmark_backend=settings['landmark_backend'])
                                     except Exception as error:
                                         task['video'] = dict(status='error', reason='video_write_failed')
                                         log_error(f'Не удалось сохранить диагностическое видео: {type(error).__name__}: {error}')
@@ -341,7 +352,7 @@ class ChallengeSession:
             report_available = False
             if self.session_id is not None:
                 report = flow.snapshot(time.monotonic())
-                report.update(version=3, session_id=self.session_id, created_at=created_at,
+                report.update(version=4, session_id=self.session_id, created_at=created_at,
                               settings=dict(settings), timestamp_source='read_complete_monotonic',
                               pose_is_estimate=True, diagnostic_only=True,
                               pose_convention='degrees; object_to_camera; Rz(roll)*Ry(yaw)*Rx(pitch); X_right_Y_down_Z_forward',

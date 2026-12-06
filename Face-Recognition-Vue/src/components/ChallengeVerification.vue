@@ -23,8 +23,10 @@
                 label="Выполнение, с" thumb-label="always" :disabled="active || busy" />
             <v-switch v-model="options.analyze_all_frames" label="Анализировать все записанные кадры"
                 :disabled="active || busy" hide-details />
+            <v-select v-model="options.landmark_backend" :items="landmarkModels" label="Модель ключевых точек"
+                :disabled="active || busy" hide-details />
             <v-checkbox v-model="options.record_video" :disabled="active || busy" hide-details
-                label="Сохранить видео с 68 точками (с согласия участника)" />
+                label="Сохранить видео с ключевыми точками (с согласия участника)" />
             <p v-if="options.record_video" class="text-caption mb-3">Видео лица сохраняется локально на устройстве до ручного удаления. Для точек на каждом кадре включите анализ всех кадров.</p>
             <v-slider v-model="options.processing_timeout" :min="5" :max="30" :step="5"
                 label="Лимит обработки, с" thumb-label="always" :disabled="active || busy" />
@@ -65,6 +67,7 @@
                 {{ result.result === 'PASS' ? 'Задания выполнены · личность не установлена' : reason }}
             </v-alert>
             <span v-if="result.session_id" style="overflow-wrap: anywhere">Сессия: {{ result.session_id }}</span>
+            <span v-if="result.landmark_backend">Модель: {{ result.landmark_backend }}</span>
             <div v-if="result.report_available && result.session_id && !active">
                 <v-btn prepend-icon="mdi-download" variant="outlined"
                     :href="downloadUrl('report')">Скачать JSON</v-btn>
@@ -117,7 +120,7 @@ const reasons = {
 };
 export default {
     components: { ChallengeMotionChart },
-    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15, record_video: false }, commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15, record_video: false, landmark_backend: 'dlib' }, landmarkModels: [{title:'dlib (68 точек)',value:'dlib'},{title:'MediaPipe Face Landmarker (478 точек)',value:'mediapipe'}], commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
     computed: {
         reasonLabels() { return reasons; },
         motionLabels() { return { threshold_not_crossed: 'Порог поворота не пересечён', turn_not_held: 'Поворот не удержан достаточно долго', return_not_detected: 'Возврат не обнаружен', interrupted: 'Анализ прерван' }; },

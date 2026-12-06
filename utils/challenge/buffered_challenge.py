@@ -99,6 +99,10 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
     task['capture_seconds'] = frames[-1].timestamp - flow.stage_started
     selected = frames if analyze_all else list(sampled_frames(frames))
     task['selected_frames'] = len(selected)
+    backend = flow.settings.get('landmark_backend', 'dlib')
+    backend_kwargs = {'landmark_backend': backend} if backend != 'dlib' else {}
+    if record_trace:
+        task['landmark_backend'] = backend
     trace = [] if record_trace else None
     if trace is not None:
         task['frame_trace'] = trace
@@ -143,11 +147,11 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
             previous = original
             durations = {} if entry is not None else None
             if entry is None:
-                face = observe_face(frame.image, frame.timestamp, verify_identity=False, face_box=box)
+                face = observe_face(frame.image, frame.timestamp, verify_identity=False, face_box=box, **backend_kwargs)
             else:
                 kwargs = {'include_landmarks': True} if annotations is not None else {}
                 face = observe_face(frame.image, frame.timestamp, durations=durations,
-                                    verify_identity=False, face_box=box, **kwargs)
+                                    verify_identity=False, face_box=box, **kwargs, **backend_kwargs)
                 if annotations is not None:
                     annotations[frame.sequence] = face.landmarks
                 entry['stages_ms'] = {name: sum(values) for name, values in durations.items()}
@@ -155,6 +159,8 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
                 left = float(face.left_eye)
                 right = float(face.right_eye)
                 entry['head_pose'] = face.head_pose
+                entry['landmark_backend'] = backend
+                entry['mesh_pose'] = face.mesh_pose
                 if math.isfinite(left):
                     entry.update(left_ear=left, left_ear_ratio=left/float(flow.baseline[0]))
                 if math.isfinite(right):

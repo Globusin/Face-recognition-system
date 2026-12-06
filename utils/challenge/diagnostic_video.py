@@ -9,15 +9,17 @@ def _number(value):
     return 'n/a' if value is None else f'{value:.3f}'
 
 
-def annotated_frame(frame, points, entry, started):
+def annotated_frame(frame, points, entry, started, *, landmark_backend='dlib'):
     # Отдельная нижняя панель: цифры не закрывают лицо.
     image = cv2.copyMakeBorder(frame.image, 0, 98 + frame.image.shape[0] % 2,
                                0, frame.image.shape[1] % 2, cv2.BORDER_CONSTANT,
                                value=(20, 20, 20))
     for x, y in points or ():
         if 0 <= x < frame.image.shape[1] and 0 <= y < frame.image.shape[0]:
-            cv2.circle(image, (x, y), 2, (0, 255, 0), -1, cv2.LINE_AA)
-    lines = [f't={frame.timestamp-started:.3f}s  seq={frame.sequence}  points={len(points or ())}/68']
+            cv2.circle(image, (x, y), 1 if landmark_backend == 'mediapipe' else 2,
+                       (0, 255, 0), -1, cv2.LINE_AA)
+    expected = 478 if landmark_backend == 'mediapipe' else 68
+    lines = [f't={frame.timestamp-started:.3f}s seq={frame.sequence} {landmark_backend} {len(points or ())}/{expected}']
     if entry is None:
         lines.append('Not analyzed')
     else:
@@ -35,7 +37,7 @@ def annotated_frame(frame, points, entry, started):
     return image
 
 
-def save_diagnostic_video(path, frames, annotations, trace, started):
+def save_diagnostic_video(path, frames, annotations, trace, started, *, landmark_backend='dlib'):
     """MJPEG AVI, исходный порядок кадров, средняя частота записи; точное t в кадре."""
     path.parent.mkdir(parents=True, exist_ok=True)
     by_sequence = {entry['sequence']: entry for entry in trace}
@@ -47,7 +49,7 @@ def save_diagnostic_video(path, frames, annotations, trace, started):
     try:
         for frame in frames:
             image = annotated_frame(frame, annotations.get(frame.sequence),
-                                    by_sequence.get(frame.sequence), started)
+                                    by_sequence.get(frame.sequence), started, landmark_backend=landmark_backend)
             if writer is None:
                 writer = cv2.VideoWriter(temporary, cv2.VideoWriter_fourcc(*'MJPG'),
                                          fps, (image.shape[1], image.shape[0]))
@@ -62,7 +64,7 @@ def save_diagnostic_video(path, frames, annotations, trace, started):
         os.replace(temporary, path)
         return dict(status='saved', filename=path.name, frames=len(frames),
                     annotated_frames=sum(bool(points) for points in annotations.values()),
-                    fps=fps, format='MJPEG AVI', timing='constant_fps_with_capture_timestamps')
+                    landmark_backend=landmark_backend, fps=fps, format='MJPEG AVI', timing='constant_fps_with_capture_timestamps')
     finally:
         if writer is not None:
             writer.release()
