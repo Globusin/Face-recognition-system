@@ -1,0 +1,145 @@
+"""MediaPipe Face Landmarker для заданий; независимая модель, не извлекает embeddings."""
+import hashlib
+import threading
+
+import cv2
+import numpy as np
+
+from utils.paths import PROJECT_ROOT
+from utils.common.timing import record_duration
+from utils.face.head_pose import estimate_head_pose
+
+MODEL_PATH = PROJECT_ROOT / 'data/models/face_landmarker_v1.task'
+MODEL_SHA256 = '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff'
+POINT_COUNT = 478
+# Порядок соответствует EAR: угол, две верхние точки, угол, две нижние.
+# Названия left/right сохраняют порядок dlib (левый/правый на изображении).
+LEFT_EYE = (33, 160, 158, 133, 153, 144)
+RIGHT_EYE = (362, 385, 387, 263, 373, 380)
+NOSE = 1
+CHIN = 152
+MOUTH = (61, 291)
+
+_lock = threading.Lock()
+_detector = None
+_mp = None
+
+
+class LandmarkBackendUnavailable(RuntimeError):
+    pass
+
+
+def preload():
+    global _detector, _mp
+    with _lock:
+        if _detector is not None:
+            return
+        try:
+            import mediapipe as mp
+            if (not MODEL_PATH.is_file() or
+                    hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() != MODEL_SHA256):
+                raise ValueError('Нет проверенной модели; запустите scripts/install_mediapipe.py')
+            options = mp.tasks.vision.FaceLandmarkerOptions(
+                base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
+                running_mode=mp.tasks.vision.RunningMode.IMAGE,
+                num_faces=2, min_face_detection_confidence=.5,
+                min_face_presence_confidence=.5,
+                output_facial_transformation_matrixes=True)
+            _detector = mp.tasks.vision.FaceLandmarker.create_from_options(options)
+            _mp = mp
+        except Exception as error:
+            raise LandmarkBackendUnavailable(
+                f'MediaPipe недоступен: {error}') from error
+
+
+def detect_mesh(rgb):
+    preload()
+    with _lock:
+        try:
+            result = _detector.detect(_mp.Image(
+                image_format=_mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+        except Exception as error:
+            raise LandmarkBackendUnavailable(f'Ошибка MediaPipe: {error}') from error
+    if not result.face_landmarks:
+        raise ValueError('face_lost')
+    if len(result.face_landmarks) != 1:
+        raise ValueError('multiple_faces')
+    height, width = rgb.shape[:2]
+    points = np.asarray([(p.x*width, p.y*height) for p in result.face_landmarks[0]],
+                        dtype=np.float64)
+    if points.shape != (POINT_COUNT, 2) or not np.isfinite(points).all():
+        raise ValueError('landmarks_not_detected')
+    matrices = result.facial_transformation_matrixes
+    matrix = matrices[0] if len(matrices) == 1 else None
+    return points, matrix
+
+
+def mesh_geometry(points):
+    from utils.challenge.challenge_response import eye_aspect_ratio
+    left, right = points[list(LEFT_EYE)], points[list(RIGHT_EYE)]
+    centers = sorted([left.mean(axis=0), right.mean(axis=0)], key=lambda p: p[0])
+    distance = centers[1][0]-centers[0][0]
+    if distance < 10:
+        raise ValueError('landmarks_not_detected')
+    yaw = float((points[NOSE, 0]-(centers[0][0]+centers[1][0])/2)/distance)
+    corners = sorted(points[list(MOUTH)], key=lambda p: p[0])
+    pose_points = np.asarray([points[NOSE], points[CHIN], *centers, *corners])
+    return eye_aspect_ratio(left), eye_aspect_ratio(right), yaw, pose_points
+
+
+def check_mesh_roi(points, location):
+    # Проверяем соответствие найденного MediaPipe лица сопровождаемому ROI YuNet.
+    top, right, bottom, left = location
+    x1, y1 = points.min(axis=0)
+    x2, y2 = points.max(axis=0)
+    intersection = max(0., min(x2, right)-max(x1, left))*max(0., min(y2, bottom)-max(y1, top))
+    union = (x2-x1)*(y2-y1)+(right-left)*(bottom-top)-intersection
+    if union <= 0 or intersection/union < .25:
+        raise ValueError('landmarks_not_detected')
+
+
+def native_pose(matrix):
+    # Нативная матрица canonical -> runtime, не углы SolvePnP и не критерий допуска.
+    if matrix is None:
+        return {'status': 'not_measurable'}
+    value = np.asarray(matrix, dtype=float)
+    if value.shape != (4, 4) or not np.isfinite(value).all():
+        return {'status': 'not_measurable'}
+    return dict(status='estimated', method='mediapipe_canonical_to_runtime',
+                matrix=value.tolist(), ground_truth=False)
+
+
+def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
+                 face_box=None, include_landmarks=False):
+    from utils.challenge.challenge_response import FaceObservation, known_face_location
+    from utils.capture.video_capture import detect_faces
+    with record_duration(durations, 'image_preparation'):
+        scale = min(1., 640/image.shape[1])
+        resized = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else image
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+    with record_duration(durations, 'face_detection'):
+        if face_box is None:
+            boxes = detect_faces(image)
+            if len(boxes) != 1:
+                raise ValueError('face_lost' if not boxes else 'multiple_faces')
+            face_box = boxes[0]
+        location = known_face_location(face_box, scale, rgb.shape[:2])
+    with record_duration(durations, 'landmarks'):
+        points, matrix = detect_mesh(rgb)
+        check_mesh_roi(points, location)
+        left, right, yaw, pose_points = mesh_geometry(points)
+    embedding = None
+    if verify_identity:
+        # Идентификация остаётся прежней, этот путь не заменяет embedding backend.
+        import face_recognition
+        with record_duration(durations, 'embedding'):
+            encodings = face_recognition.face_encodings(rgb, known_face_locations=[location],
+                                                        num_jitters=1, model='small')
+        if len(encodings) != 1:
+            raise ValueError('landmarks_not_detected')
+        embedding = np.asarray(encodings[0])
+    with record_duration(durations, 'head_pose'):
+        pose = estimate_head_pose(None, rgb.shape[1::-1], image_points=pose_points)
+        mesh_pose = native_pose(matrix)
+    overlay = tuple((round(x/scale), round(y/scale)) for x,y in points) if include_landmarks else None
+    return FaceObservation(timestamp, left, right, yaw, embedding, pose, overlay, mesh_pose)

@@ -16,25 +16,29 @@ FACE_MODEL = np.array([
 ], dtype=np.float64)
 
 
-def estimate_head_pose(face, image_size):
+def estimate_head_pose(face, image_size, *, image_points=None):
     """solvePnP с приближённой камерой, без гарантии точности градусов"""
     try:
-        eye_centers = [
-            np.mean(face['left_eye'], axis=0),
-            np.mean(face['right_eye'], axis=0),
-        ]
-        mouth_corners = [face['top_lip'][0], face['top_lip'][6]]
+        if image_points is None:
+            eye_centers = [
+                np.mean(face['left_eye'], axis=0),
+                np.mean(face['right_eye'], axis=0),
+            ]
+            mouth_corners = [face['top_lip'][0], face['top_lip'][6]]
 
-        # Порядок точек должен совпадать с FACE_MODEL: сначала левая по кадру
-        eye_centers = sorted(eye_centers, key=lambda point: point[0])
-        mouth_corners = sorted(mouth_corners, key=lambda point: point[0])
+            # Порядок точек должен совпадать с FACE_MODEL: сначала левая по кадру
+            eye_centers = sorted(eye_centers, key=lambda point: point[0])
+            mouth_corners = sorted(mouth_corners, key=lambda point: point[0])
 
-        image_points = np.asarray([
-            face['nose_tip'][2],
-            face['chin'][8],
-            *eye_centers,
-            *mouth_corners,
-        ], dtype=np.float64)
+            image_points = np.asarray([
+                face['nose_tip'][2],
+                face['chin'][8],
+                *eye_centers,
+                *mouth_corners,
+            ], dtype=np.float64)
+
+        else:
+            image_points = np.asarray(image_points, dtype=np.float64)
 
         width, height = image_size
         if image_points.shape != (6, 2) or not np.isfinite(image_points).all():

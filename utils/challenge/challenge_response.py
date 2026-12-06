@@ -39,6 +39,9 @@ def challenge_settings(config):
         raise ValueError('Неверные пороги поворота головы')
     if settings['action_timeout'] > 15 or settings['baseline_timeout'] > 15:
         raise ValueError('Ожидание одного этапа не должно превышать 15 секунд')
+    settings['landmark_backend'] = config.get('landmark_backend', 'dlib')
+    if settings['landmark_backend'] not in ('dlib', 'mediapipe'):
+        raise ValueError('Неизвестная модель ключевых точек')
     settings['processing_mode'] = config.get('processing_mode', 'realtime')
     settings['capture_seconds'] = config.get('capture_seconds', 3.0)
     if settings['processing_mode'] not in ('realtime', 'buffered'):
@@ -60,6 +63,7 @@ class FaceObservation:
     embedding: np.ndarray | None = field(default=None, repr=False)
     head_pose: dict | None = None
     landmarks: tuple | None = field(default=None, repr=False)
+    mesh_pose: dict | None = None
 
 
 def eye_aspect_ratio(points):
@@ -113,7 +117,13 @@ def diagnostic_landmarks(face, scale=1.0):
 
 
 def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None,
-                 include_landmarks=False):
+                 include_landmarks=False, landmark_backend='dlib'):
+    if landmark_backend == 'mediapipe':
+        from utils.challenge.mediapipe_landmarks import observe_mesh
+        return observe_mesh(image, timestamp, durations, verify_identity=verify_identity,
+                            face_box=face_box, include_landmarks=include_landmarks)
+    if landmark_backend != 'dlib':
+        raise ValueError('Неизвестная модель ключевых точек')
     import face_recognition
 
     # Небольшой кадр снижает нагрузку на Pi, координаты дальше не сохраняются
