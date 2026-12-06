@@ -91,7 +91,7 @@ echo "Установка модели SFace"
 echo "Установка MediaPipe Face Landmarker"
 if [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "x86_64" ]; then
     if "$VENV_PYTHON" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps mediapipe==1.3.0 && \
-       sudo apt-get install -y libportaudio2 && \
+       sudo apt-get install -y libportaudio2 libegl1 libgles2 libgl1 && \
        "$VENV_PYTHON" -m pip install --disable-pip-version-check absl-py certifi flatbuffers matplotlib sounddevice && \
        "$VENV_PYTHON" "$PROJECT_DIR/scripts/install_mediapipe.py"; then
         echo "MediaPipe Face Landmarker установлен"
