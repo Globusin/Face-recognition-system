@@ -45,5 +45,14 @@ if ! "$VENV_PYTHON" -m utils.storage.db_connect; then
     exit 1
 fi
 
+# Останавливаем загрузочную анимацию TFT
+if systemctl is-active --quiet tft-boot.service; then
+    echo "Остановка загрузочной анимации TFT"
+    if ! sudo systemctl stop tft-boot.service; then
+        echo "Не удалось освободить TFT-дисплей"
+        exit 1
+    fi
+fi
+
 # Один HTTPS-сервер отдаёт собранный Vue и API, Vite наружу не запускаем
 exec sudo -n "$VENV_PYTHON" src/run_app.py
