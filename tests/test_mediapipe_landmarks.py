@@ -8,7 +8,7 @@ import numpy as np
 from utils.challenge.challenge_response import observe_face, challenge_settings, ChallengeFlow, FaceObservation
 from utils.challenge.mediapipe_landmarks import (
     LEFT_EYE, RIGHT_EYE, NOSE, CHIN, MOUTH, mesh_geometry, check_mesh_roi,
-    native_pose, detect_mesh, LandmarkBackendUnavailable,
+    native_pose, detect_mesh, LandmarkBackendUnavailable, VideoStream, video_stream,
 )
 from utils.challenge.buffered_challenge import analyze_frames, RecordedFrame
 
@@ -67,16 +67,33 @@ class MediaPipeTests(unittest.TestCase):
     def test_missing_multiple_and_invalid_mesh(self):
         import utils.challenge.mediapipe_landmarks as module
         detector = Mock()
-        mp = SimpleNamespace(Image=Mock(), ImageFormat=SimpleNamespace(SRGB=1))
         rgb = np.zeros((180,200,3), np.uint8)
         for faces, reason in (([], 'face_lost'), ([[],[]], 'multiple_faces'),
                               ([[SimpleNamespace(x=.5,y=.5)]], 'landmarks_not_detected')):
-            detector.detect.return_value = SimpleNamespace(face_landmarks=faces,
-                                                           facial_transformation_matrixes=[])
-            with patch.object(module, 'preload'), patch.object(module, '_detector', detector), \
-                    patch.object(module, '_mp', mp):
+            detector.return_value = SimpleNamespace(face_landmarks=faces, facial_transformation_matrixes=[])
+            with patch.object(VideoStream, 'detect', detector):
                 with self.assertRaisesRegex(ValueError, reason):
-                    detect_mesh(rgb)
+                    detect_mesh(rgb, 1.)
+
+    def test_video_timestamps_and_lifetime(self):
+        import utils.challenge.mediapipe_landmarks as module
+        mp = SimpleNamespace(Image=Mock(), ImageFormat=SimpleNamespace(SRGB=1))
+        first, second = Mock(), Mock()
+        rgb = np.zeros((180,200,3), np.uint8)
+        with patch.object(module, 'preload'), patch.object(module, '_mp', mp), \
+                patch.object(module, '_create_detector', side_effect=[first, second]):
+            with video_stream() as stream:
+                stream.detect(rgb, 1.)
+                with video_stream() as nested:
+                    self.assertIs(nested, stream)
+                    nested.detect(rgb, 1.067)
+                with self.assertRaisesRegex(ValueError, 'stale_frame'):
+                    stream.detect(rgb, 1.067)
+                stream.detect(rgb, 4.)
+            self.assertEqual([call.args[1] for call in first.detect_for_video.call_args_list], [1000,1067])
+            second.detect_for_video.assert_called_once()
+            first.close.assert_called_once()
+            second.close.assert_called_once()
 
     def test_buffered_analysis_propagates_backend(self):
         flow = ChallengeFlow(challenge_settings({'count':1,'landmark_backend':'mediapipe'}),

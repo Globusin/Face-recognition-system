@@ -11,6 +11,7 @@ from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
 from utils.challenge.challenge_display import show_turn, show_processing, show_result
 from utils.challenge.diagnostic_video import save_diagnostic_video
+from utils.challenge.mediapipe_landmarks import scoped_video
 from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face
 from utils.common.maintenance import maintenance
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
@@ -161,6 +162,7 @@ class ChallengeSession:
             self.cancelled.wait(min(.2, remaining))
         flow.tasks[-1]['reading_seconds'] = time.monotonic() - started
 
+    @scoped_video
     def _run(self, settings, preparation_mode=False):
         flow = ChallengeFlow(settings, preparation_mode=preparation_mode, verify_identity=False,
                              diagnostic_command=settings.get('diagnostic_command', 'random'))

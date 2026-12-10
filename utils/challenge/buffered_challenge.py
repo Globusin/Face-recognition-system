@@ -9,6 +9,7 @@ import cv2
 from utils.capture.video_capture import detect_faces
 from utils.face.face_observations import box_overlap, ObservationRejected
 from utils.challenge.challenge_response import observe_face
+from utils.challenge.mediapipe_landmarks import scoped_video
 
 BUFFERED_COMMANDS = {
     'TURN_LEFT': 'Поверните\nголову влево\nи обратно',
@@ -87,6 +88,7 @@ def sampled_frames(frames):
             last = frame.timestamp
 
 
+@scoped_video
 def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=time.monotonic,
                    analyze_all=False, on_progress=None, record_trace=False, annotations=None):
     """Проверяет движение и непрерывность ROI по записанным кадрам.

@@ -1,6 +1,8 @@
 """MediaPipe Face Landmarker для заданий; независимая модель, не извлекает embeddings."""
 import hashlib
 import threading
+from contextlib import contextmanager
+from functools import wraps
 
 import cv2
 import numpy as np
@@ -21,45 +23,103 @@ CHIN = 152
 MOUTH = (61, 291)
 
 _lock = threading.Lock()
-_detector = None
 _mp = None
+_local = threading.local()
 
 
 class LandmarkBackendUnavailable(RuntimeError):
     pass
 
 
+def _create_detector(mp):
+    options = mp.tasks.vision.FaceLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
+        running_mode=mp.tasks.vision.RunningMode.VIDEO,
+        # YuNet проверяет число лиц на полном кадре перед каждым наблюдением.
+        # Одна цель позволяет MediaPipe использовать сопровождение и сглаживание.
+        num_faces=1, min_face_detection_confidence=.5,
+        min_face_presence_confidence=.5, min_tracking_confidence=.5,
+        output_facial_transformation_matrixes=True)
+    return mp.tasks.vision.FaceLandmarker.create_from_options(options)
+
+
 def preload():
-    global _detector, _mp
+    global _mp
     with _lock:
-        if _detector is not None:
+        if _mp is not None:
             return
         try:
             import mediapipe as mp
             if (not MODEL_PATH.is_file() or
                     hashlib.sha256(MODEL_PATH.read_bytes()).hexdigest() != MODEL_SHA256):
                 raise ValueError('Нет проверенной модели; запустите scripts/install_mediapipe.py')
-            options = mp.tasks.vision.FaceLandmarkerOptions(
-                base_options=mp.tasks.BaseOptions(model_asset_path=str(MODEL_PATH)),
-                running_mode=mp.tasks.vision.RunningMode.IMAGE,
-                num_faces=2, min_face_detection_confidence=.5,
-                min_face_presence_confidence=.5,
-                output_facial_transformation_matrixes=True)
-            _detector = mp.tasks.vision.FaceLandmarker.create_from_options(options)
+            detector = _create_detector(mp)
+            detector.close()
             _mp = mp
         except Exception as error:
-            raise LandmarkBackendUnavailable(
-                f'MediaPipe недоступен: {error}') from error
+            raise LandmarkBackendUnavailable(f'MediaPipe недоступен: {error}') from error
 
 
-def detect_mesh(rgb):
-    preload()
-    with _lock:
+class VideoStream:
+    def __init__(self):
+        self.detector = None
+        self.last_ms = None
+
+    def close(self):
+        if self.detector is not None:
+            detector, self.detector = self.detector, None
+            self.last_ms = None
+            detector.close()
+
+    def detect(self, rgb, timestamp):
+        if not np.isfinite(timestamp):
+            raise ValueError('stale_frame')
+        stamp = int(round(timestamp*1000))
+        if self.last_ms is not None and stamp <= self.last_ms:
+            raise ValueError('stale_frame')
+        # После паузы между заданиями не переносим устаревший трек.
+        if self.last_ms is not None and stamp-self.last_ms > 1500:
+            self.close()
+        preload()
         try:
-            result = _detector.detect(_mp.Image(
-                image_format=_mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+            if self.detector is None:
+                self.detector = _create_detector(_mp)
+            self.last_ms = stamp
+            return self.detector.detect_for_video(_mp.Image(
+                image_format=_mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)), stamp)
         except Exception as error:
             raise LandmarkBackendUnavailable(f'Ошибка MediaPipe: {error}') from error
+
+
+@contextmanager
+def video_stream():
+    # Вложенный анализ буфера использует тот же поток и исходные времена кадров.
+    previous = getattr(_local, 'stream', None)
+    if previous is not None:
+        yield previous
+        return
+    stream = VideoStream()
+    _local.stream = stream
+    try:
+        yield stream
+    finally:
+        try:
+            stream.close()
+        finally:
+            del _local.stream
+
+
+def scoped_video(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with video_stream():
+            return function(*args, **kwargs)
+    return wrapped
+
+
+def detect_mesh(rgb, timestamp):
+    with video_stream() as stream:
+        result = stream.detect(rgb, timestamp)
     if not result.face_landmarks:
         raise ValueError('face_lost')
     if len(result.face_landmarks) != 1:
@@ -125,7 +185,7 @@ def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
             face_box = boxes[0]
         location = known_face_location(face_box, scale, rgb.shape[:2])
     with record_duration(durations, 'landmarks'):
-        points, matrix = detect_mesh(rgb)
+        points, matrix = detect_mesh(rgb, timestamp)
         check_mesh_roi(points, location)
         left, right, yaw, pose_points = mesh_geometry(points)
     embedding = None

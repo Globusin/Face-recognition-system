@@ -13,6 +13,7 @@ from utils.challenge.challenge_response import (
 )
 from utils.common.logger import log_error, log_warning, log_info
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
+from utils.challenge.mediapipe_landmarks import scoped_video
 from utils.device.display import DisplayState, NullDisplay
 from utils.face.face_observations import ObservationRejected
 from utils.face.recognition import get_embeddings_from_frame, match_embedding
@@ -122,6 +123,7 @@ class ChallengeCheck:
             for name, result in session.checks.items() if name != 'challenge'
         )
 
+    @scoped_video
     def _run(self, session, flow):
         last_stage = None
         last_observation = None
