@@ -113,9 +113,9 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
         task['baseline_left_ear'] = float(flow.baseline[0])
         task['baseline_right_ear'] = float(flow.baseline[1])
         task['open_ratio'] = flow.settings['open_ratio']
+        task['motion_unit'] = 'deg' if flow.angular else 'ratio'
     capture_start = flow.stage_started
     baseline = float(flow.baseline[2])
-    direction = 1 if task['command'] == 'TURN_LEFT' else -1
     started = clock()
     previous = initial_box
     analyzed = 0
@@ -168,12 +168,23 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
                 if math.isfinite(right):
                     entry.update(right_ear=right, right_ear_ratio=right/float(flow.baseline[1]))
                 if all(math.isfinite(v) for v in (yaw, left, right)):
-                    delta = yaw-baseline
-                    eyes_open = (left >= flow.baseline[0]*flow.settings['open_ratio']
-                                 and right >= flow.baseline[1]*flow.settings['open_ratio'])
-                    entry.update(yaw_ratio=yaw, yaw_delta=delta, eyes_open=bool(eyes_open),
-                                 active=bool(direction*delta > flow.settings['turn_ratio'] and eyes_open),
-                                 neutral=bool(abs(delta) < flow.settings['neutral_ratio'] and eyes_open))
+                    entry.update(yaw_ratio=yaw, yaw_delta=yaw-baseline)
+                    mesh = getattr(face, 'mesh_pose', None) or {}
+                    entry['yaw_deg'] = mesh.get('yaw_deg')
+                    entry['yaw_delta_deg'] = (mesh['yaw_deg']-flow.baseline_angle
+                                              if flow.baseline_angle is not None and mesh.get('yaw_deg') is not None
+                                              and flow.pose_roi(face) == flow.baseline_roi else None)
+                    try:
+                        value, delta, eyes_open, active, neutral = flow.motion_metrics(face, task['command'])
+                    except ValueError as error:
+                        raise ObservationRejected(str(error)) from error
+                    entry.update(motion_value=value, motion_delta=delta, eyes_open=eyes_open,
+                                 active=active, neutral=neutral)
+            if flow.angular and entry is None:
+                try:
+                    flow.motion_metrics(face, task['command'])
+                except ValueError as error:
+                    raise ObservationRejected(str(error)) from error
             check()
             analyzed += 1
             if task['result'] is None and not flow.finished:

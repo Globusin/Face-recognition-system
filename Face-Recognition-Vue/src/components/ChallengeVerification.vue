@@ -25,6 +25,8 @@
                 :disabled="active || busy" hide-details />
             <v-select v-model="options.landmark_backend" :items="landmarkModels" label="Модель ключевых точек"
                 :disabled="active || busy" hide-details />
+            <v-select v-if="options.landmark_backend === 'mediapipe'" v-model="options.turn_method" :items="turnMethods"
+                label="Метод проверки поворота" :disabled="active || busy" hide-details />
             <v-checkbox v-model="options.record_video" :disabled="active || busy" hide-details
                 label="Сохранить видео с ключевыми точками (с согласия участника)" />
             <p v-if="options.record_video" class="text-caption mb-3">Видео лица сохраняется локально на устройстве до ручного удаления. Для точек на каждом кадре включите анализ всех кадров.</p>
@@ -41,6 +43,11 @@
         <v-alert v-if="result.display_available === false" type="warning" variant="tonal">TFT недоступен</v-alert>
         <div aria-live="polite" class="d-flex flex-column ga-3">
             <h3 class="text-h6">{{ instruction }}</h3>
+            <div v-if="result.mesh_pose?.status === 'estimated' && result.mesh_pose.yaw_deg != null" class="d-flex flex-wrap ga-3">
+                <span>MediaPipe Yaw: {{ result.mesh_pose.yaw_deg.toFixed(1) }}°</span>
+                <span>Pitch: {{ result.mesh_pose.pitch_deg.toFixed(1) }}°</span>
+                <span>Roll: {{ result.mesh_pose.roll_deg.toFixed(1) }}°</span>
+            </div>
             <div v-if="result.head_pose?.status === 'estimated'" class="d-flex flex-wrap ga-3">
                 <span>Оценка yaw: {{ result.head_pose.yaw_deg.toFixed(1) }}°</span>
                 <span>Pitch: {{ result.head_pose.pitch_deg.toFixed(1) }}°</span>
@@ -59,7 +66,7 @@
                 <span>{{ preparationReason }}</span>
                 <template v-if="result.diagnostics.left_ear != null">
                     <span>EAR: левый {{ result.diagnostics.left_ear.toFixed(3) }} · правый {{ result.diagnostics.right_ear.toFixed(3) }} · пределы {{ result.diagnostics.ear_min }}–{{ result.diagnostics.ear_max }}</span>
-                    <span>Положение головы: {{ result.diagnostics.yaw.toFixed(3) }} · модуль меньше {{ result.diagnostics.yaw_limit }}</span>
+                    <span>Положение головы: {{ result.diagnostics.yaw.toFixed(3) }}{{ result.diagnostics.motion_unit === 'deg' ? '°' : '' }} · модуль меньше {{ result.diagnostics.yaw_limit }}</span>
                     <span>Наблюдений: {{ result.diagnostics.samples || 0 }} / минимум 3 · длительность {{ (result.diagnostics.duration_seconds || 0).toFixed(2) }} с / {{ result.diagnostics.required_seconds ?? '—' }} с</span>
                 </template>
             </div>
@@ -67,7 +74,7 @@
                 {{ result.result === 'PASS' ? 'Задания выполнены · личность не установлена' : reason }}
             </v-alert>
             <span v-if="result.session_id" style="overflow-wrap: anywhere">Сессия: {{ result.session_id }}</span>
-            <span v-if="result.landmark_backend">Модель: {{ result.landmark_backend }}</span>
+            <span v-if="result.landmark_backend">Модель: {{ result.landmark_backend }} · {{ result.turn_method === 'mediapipe_angle' ? 'угол MediaPipe' : 'yaw_ratio' }}</span>
             <div v-if="result.report_available && result.session_id && !active">
                 <v-btn prepend-icon="mdi-download" variant="outlined"
                     :href="downloadUrl('report')">Скачать JSON</v-btn>
@@ -116,11 +123,13 @@ const reasons = {
     identity_changed: 'Нарушена непрерывность наблюдения за участником',
     camera_unavailable: 'Камера недоступна', processing_error: 'Ошибка обработки или дисплея',
     capture_gap: 'Пропуск кадров при записи', capture_overflow: 'Буфер кадров переполнен',
+    pose_not_measurable: 'Не удалось определить угол MediaPipe', pose_roi_changed: 'Область лица изменилась после исходного положения',
     action_not_completed: 'Движение не подтверждено', processing_timeout: 'Истёк лимит обработки кадров'
 };
 export default {
     components: { ChallengeMotionChart },
-    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15, record_video: false, landmark_backend: 'dlib' }, landmarkModels: [{title:'dlib (68 точек)',value:'dlib'},{title:'MediaPipe Face Landmarker (478 точек)',value:'mediapipe'}], commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    data() { return { consent: false, preparationMode: false, options: { command: 'random', count: 1, reading_seconds: 3, capture_seconds: 4, analyze_all_frames: true, processing_timeout: 15, record_video: false, landmark_backend: 'dlib', turn_method: 'yaw_ratio' }, turnMethods: [{title:'yaw_ratio',value:'yaw_ratio'},{title:'Угол MediaPipe (градусы)',value:'mediapipe_angle'}], landmarkModels: [{title:'dlib (68 точек)',value:'dlib'},{title:'MediaPipe Face Landmarker (478 точек)',value:'mediapipe'}], commands: [{title:'Случайное',value:'random'},{title:'Влево',value:'TURN_LEFT'},{title:'Вправо',value:'TURN_RIGHT'}], busy: false, error: '', result: { stage: 'idle' }, timer: null, controller: null, disposed: false }; },
+    watch: { 'options.landmark_backend'(value) { if (value !== 'mediapipe') this.options.turn_method = 'yaw_ratio'; } },
     computed: {
         reasonLabels() { return reasons; },
         motionLabels() { return { threshold_not_crossed: 'Порог поворота не пересечён', turn_not_held: 'Поворот не удержан достаточно долго', return_not_detected: 'Возврат не обнаружен', interrupted: 'Анализ прерван' }; },
@@ -154,7 +163,7 @@ export default {
         preparationReason() {
             return ({ eyes_not_open: 'Не выполнены условия открытия глаз', head_not_straight: 'Голова не в исходном положении',
                 collecting: 'Накопление исходных наблюдений', face_lost: 'Ожидание лица',
-                landmarks_not_detected: 'Ожидание корректных точек лица' })[this.result.diagnostics?.reason] || 'Ожидание наблюдений';
+                landmarks_not_detected: 'Ожидание корректных точек лица', pose_not_measurable: 'Ожидание корректной оценки угла' })[this.result.diagnostics?.reason] || 'Ожидание наблюдений';
         },
         instruction() {
             if (this.result.stage === 'instruction') return 'Прочитайте: ' + (instructions[this.result.command] || '') + ' и обратно. Ждите сигнала';

@@ -180,14 +180,35 @@ def check_mesh_roi(points, location):
 
 
 def native_pose(matrix):
-    # Нативная матрица canonical -> runtime, не углы SolvePnP и не критерий допуска.
+    # Оси нативной камеры MediaPipe: X вправо, Y вверх, Z к камере.
+    # Rz(roll) Ry(yaw) Rx(pitch); положительный yaw — влево для участника.
+    invalid = {'status': 'not_measurable', 'ground_truth': False}
     if matrix is None:
-        return {'status': 'not_measurable'}
-    value = np.asarray(matrix, dtype=float)
-    if value.shape != (4, 4) or not np.isfinite(value).all():
-        return {'status': 'not_measurable'}
-    return dict(status='estimated', method='mediapipe_canonical_to_runtime',
-                matrix=value.tolist(), ground_truth=False)
+        return invalid
+    try:
+        value = np.asarray(matrix, dtype=float)
+        if (value.shape != (4, 4) or not np.isfinite(value).all()
+                or not np.allclose(value[3], [0,0,0,1], atol=1e-3)):
+            return invalid
+        # Удаляем возможный общий масштаб, но отклоняем отражение и сильное искажение.
+        u, singular, vt = np.linalg.svd(value[:3, :3])
+        if singular[-1] < 1e-6 or singular[0]/singular[-1] > 1.15:
+            return invalid
+        rotation = u @ vt
+        if np.linalg.det(rotation) <= 0:
+            return invalid
+        horizontal = math.hypot(rotation[0,0], rotation[1,0])
+        if horizontal < .02:
+            return invalid
+        yaw = math.degrees(math.atan2(-rotation[2,0], horizontal))
+        pitch = math.degrees(math.atan2(rotation[2,1], rotation[2,2]))
+        roll = math.degrees(math.atan2(rotation[1,0], rotation[0,0]))
+        return dict(status='estimated', method='mediapipe_canonical_to_runtime',
+                    matrix=value.tolist(), yaw_deg=yaw, pitch_deg=pitch, roll_deg=roll,
+                    convention='Rz_Ry_Rx; X_right_Y_up_Z_toward_camera',
+                    calibrated=False, ground_truth=False)
+    except (ValueError, TypeError, np.linalg.LinAlgError):
+        return invalid
 
 
 def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
@@ -226,6 +247,7 @@ def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
     with record_duration(durations, 'head_pose'):
         pose = estimate_head_pose(None, rgb.shape[1::-1], image_points=pose_points)
         mesh_pose = native_pose(matrix)
+        mesh_pose['running_mode'] = 'VIDEO'
         mesh_pose['roi_xyxy'] = list(roi)
         mesh_pose['image_size'] = list(rgb.shape[1::-1])
         mesh_pose['input_size'] = [roi[2]-roi[0], roi[3]-roi[1]]

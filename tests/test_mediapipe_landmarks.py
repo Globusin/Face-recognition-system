@@ -28,6 +28,60 @@ def sample_mesh(nose_x=100):
 
 
 class MediaPipeTests(unittest.TestCase):
+    def test_native_angles_and_invalid_matrix(self):
+        for angle in (-40, 0, 40):
+            theta = np.deg2rad(angle)
+            matrix = np.eye(4)
+            matrix[:3,:3] = 1.02*np.array([[np.cos(theta),0,np.sin(theta)],
+                                          [0,1,0],[-np.sin(theta),0,np.cos(theta)]])
+            result = native_pose(matrix)
+            self.assertAlmostEqual(result['yaw_deg'], angle)
+            self.assertAlmostEqual(result['pitch_deg'], 0)
+            self.assertAlmostEqual(result['roll_deg'], 0)
+        matrix = np.eye(4)
+        matrix[0,0] = -1
+        self.assertEqual(native_pose(matrix)['status'], 'not_measurable')
+
+    def test_angle_method_both_directions_and_wrong_direction(self):
+        for command, direction in [('TURN_LEFT',1),('TURN_RIGHT',-1)]:
+            for correct in (True, False):
+                flow = ChallengeFlow(challenge_settings({'count':1,'landmark_backend':'mediapipe',
+                                      'turn_method':'mediapipe_angle'}), now=0,
+                                      verify_identity=False, diagnostic_command=command)
+                def feed(t, angle):
+                    pose = dict(status='estimated', yaw_deg=angle, roi_xyxy=[0,0,200,180], image_size=[200,180])
+                    flow.feed(FaceObservation(t,.3,.3,0.,mesh_pose=pose),t)
+                for stamp in (0,.3,.7):
+                    feed(stamp, 5.)
+                flow.acknowledge_prompt(1.)
+                for stamp in (1.1,1.2,1.3,1.4,1.5):
+                    feed(stamp, 5+direction*(30 if correct else -30))
+                feed(1.6, 5.)
+                self.assertEqual(flow.stage, 'passed' if correct else 'action')
+
+    def test_angle_method_rejects_changed_roi_and_missing_pose(self):
+        for changed in (True, False):
+            flow = ChallengeFlow(challenge_settings({'count':1,'landmark_backend':'mediapipe',
+                                  'turn_method':'mediapipe_angle'}), now=0,
+                                  verify_identity=False, diagnostic_command='TURN_LEFT')
+            for stamp in (0,.3,.7):
+                flow.feed(FaceObservation(stamp,.3,.3,0.,mesh_pose=dict(
+                    status='estimated',yaw_deg=0,roi_xyxy=[0,0,200,180],image_size=[200,180])),stamp)
+            flow.acknowledge_prompt(1.)
+            pose = dict(status='estimated',yaw_deg=30,roi_xyxy=[1,0,200,180],image_size=[200,180]) if changed else None
+            flow.feed(FaceObservation(1.1,.3,.3,0.,mesh_pose=pose),1.1)
+            self.assertEqual(flow.reason, 'pose_roi_changed' if changed else 'pose_not_measurable')
+
+    def test_ratio_mode_still_records_native_baseline(self):
+        flow = ChallengeFlow(challenge_settings({'count':1,'landmark_backend':'mediapipe'}),
+                             now=0, verify_identity=False, diagnostic_command='TURN_LEFT')
+        for stamp, angle in ((0,3.),(.3,4.),(.7,5.)):
+            flow.feed(FaceObservation(stamp,.3,.3,0.,mesh_pose=dict(
+                status='estimated',yaw_deg=angle,roi_xyxy=[0,0,200,180],image_size=[200,180])),stamp)
+        self.assertEqual(flow.baseline_angle, 4.)
+        self.assertEqual(flow.tasks[0]['baseline_yaw_deg'], 4.)
+        self.assertFalse(flow.angular)
+
     def test_geometry_and_direction(self):
         left, right, yaw, pose = mesh_geometry(sample_mesh(100))
         self.assertAlmostEqual(left, .4)

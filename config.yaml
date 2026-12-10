@@ -113,6 +113,10 @@ challenge_response:
   action_timeout: 8.0
   processing_mode: buffered   # realtime | buffered
   landmark_backend: dlib      # dlib | mediapipe; диагностика позволяет выбрать отдельно
+  turn_method: yaw_ratio      # yaw_ratio | mediapipe_angle (только MediaPipe)
+  turn_angle_deg: 20.0        # экспериментальные пороги углового метода
+  neutral_angle_deg: 10.0
+  baseline_angle_limit_deg: 20.0
   capture_seconds: 3.0       # запись движения после вывода команды
   max_gap_seconds: 1.5
   closed_ratio: 0.65

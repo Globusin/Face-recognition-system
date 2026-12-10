@@ -25,9 +25,12 @@ def annotated_frame(frame, points, entry, started, *, landmark_backend='dlib'):
     else:
         lines.append(f'EAR L={_number(entry.get("left_ear"))}  R={_number(entry.get("right_ear"))}')
         lines.append(f'yaw_ratio={_number(entry.get("yaw_ratio"))}  delta={_number(entry.get("yaw_delta"))}')
+        mesh = entry.get('mesh_pose') or {}
         pose = entry.get('head_pose') or {}
+        if mesh.get('yaw_deg') is not None:
+            pose = mesh
         if pose.get('status') == 'estimated':
-            lines.append(f'PnP deg Y={_number(pose["yaw_deg"])} P={_number(pose["pitch_deg"])} R={_number(pose["roll_deg"])}')
+            lines.append(f'{"MP" if pose is mesh else "PnP"} deg Y={_number(pose["yaw_deg"])} P={_number(pose["pitch_deg"])} R={_number(pose["roll_deg"])}')
         else:
             lines.append('PnP: not measurable')
         lines.append(str(entry.get('error') or entry.get('observation_status') or 'Incomplete'))

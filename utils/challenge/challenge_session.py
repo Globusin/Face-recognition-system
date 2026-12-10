@@ -12,7 +12,7 @@ from utils.device.display import DisplayState, NullDisplay
 from utils.challenge.challenge_display import show_turn, show_processing, show_result
 from utils.challenge.diagnostic_video import save_diagnostic_video
 from utils.challenge.mediapipe_landmarks import scoped_video
-from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face
+from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face, validate_turn_method
 from utils.common.maintenance import maintenance
 from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
 from utils.face.face_observations import ObservationRejected
@@ -31,7 +31,7 @@ def diagnostic_settings(config, options=None):
         return settings
     if not isinstance(options, dict):
         raise ValueError('Некорректные параметры эксперимента')
-    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout', 'record_video', 'landmark_backend'}:
+    if set(options) - {'command', 'count', 'reading_seconds', 'capture_seconds', 'analyze_all_frames', 'processing_timeout', 'record_video', 'landmark_backend', 'turn_method'}:
         raise ValueError('Неизвестный параметр эксперимента')
     command = options.get('command', 'random')
     count = options.get('count', 1)
@@ -43,6 +43,7 @@ def diagnostic_settings(config, options=None):
     backend = options.get('landmark_backend', settings['landmark_backend'])
     if backend not in ('dlib', 'mediapipe'):
         raise ValueError('Неизвестная модель ключевых точек')
+    method = options.get('turn_method', settings['turn_method'] if backend == settings['landmark_backend'] else 'yaw_ratio')
     if command not in ('random', *ACTIVE_COMMANDS):
         raise ValueError('Неизвестное задание')
     if type(count) is not int or not 1 <= count <= 3:
@@ -60,8 +61,9 @@ def diagnostic_settings(config, options=None):
     settings.update(processing_mode='buffered', count=count, reading_seconds=reading,
                     capture_seconds=capture, diagnostic_command=command,
                     analyze_all_frames=all_frames, processing_timeout=processing,
-                    record_video=record_video, landmark_backend=backend,
+                    record_video=record_video, landmark_backend=backend, turn_method=method,
                     action_timeout=max(settings['action_timeout'], capture + .5))
+    validate_turn_method(settings)
     return settings
 
 
@@ -331,7 +333,8 @@ class ChallengeSession:
         except CameraUnavailableError:
             flow.fail('camera_unavailable')
         except ValueError as error:
-            known = ('face_lost', 'multiple_faces', 'landmarks_not_detected')
+            known = ('face_lost', 'multiple_faces', 'landmarks_not_detected',
+                     'pose_not_measurable', 'pose_roi_changed', 'stale_frame')
             flow.fail(str(error) if str(error) in known else 'processing_error')
         except Exception as error:
             flow.fail('processing_error')
@@ -354,7 +357,7 @@ class ChallengeSession:
             report_available = False
             if self.session_id is not None:
                 report = flow.snapshot(time.monotonic())
-                report.update(version=4, session_id=self.session_id, created_at=created_at,
+                report.update(version=5, session_id=self.session_id, created_at=created_at,
                               settings=dict(settings), timestamp_source='read_complete_monotonic',
                               pose_is_estimate=True, diagnostic_only=True,
                               pose_convention='degrees; object_to_camera; Rz(roll)*Ry(yaw)*Rx(pitch); X_right_Y_down_Z_forward',

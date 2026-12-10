@@ -49,6 +49,17 @@ class DiagnosticSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             diagnostic_settings(config, {'landmark_backend': 'unknown'})
 
+    def test_angle_method_requires_mediapipe(self):
+        with self.assertRaises(ValueError):
+            challenge_settings({'turn_method':'mediapipe_angle'})
+        with self.assertRaises(ValueError):
+            diagnostic_settings({}, {'turn_method':'mediapipe_angle'})
+        self.assertEqual(diagnostic_settings({}, {'landmark_backend':'mediapipe','turn_method':'mediapipe_angle'})['turn_method'],
+                         'mediapipe_angle')
+        with self.assertRaises(ValueError):
+            challenge_settings({'landmark_backend':'mediapipe','turn_method':'mediapipe_angle',
+                                'turn_angle_deg':5, 'neutral_angle_deg':10})
+
     def test_invalid_options(self):
         for options in ({'command':'BLINK'}, {'count':True}, {'reading_seconds':-1},
                         {'capture_seconds':100}, {'turn_ratio':0}, {'analyze_all_frames':1},
