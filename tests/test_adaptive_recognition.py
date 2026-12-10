@@ -222,6 +222,14 @@ ADAPTIVE_SETTINGS = {
 
 
 class RecognitionModeTests(unittest.TestCase):
+    def setUp(self):
+        # Эти сценарии проверяют dlib-пороги независимо от локального config.yaml.
+        config = patch('utils.face.recognition.config', {
+            'embedding_model': {'backend': 'dlib'}, 'similarity': 0.15,
+        })
+        config.start()
+        self.addCleanup(config.stop)
+
     def test_recognition_mode_comes_from_config(self):
         with patch.dict('utils.face.recognition.config',
                         {'multi_frame_recognition': {'mode': 'adaptive'}}):

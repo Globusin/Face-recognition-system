@@ -10,7 +10,7 @@
                 <v-btn @click="openRegistration()" variant="elevated" color="primary"> Добавить </v-btn>
             </div>
 
-            <v-alert variant="tonal" type="info" v-if="backend">Активная модель: {{ backend }}. Для SFace нужен отдельный шаблон лица.</v-alert>
+            <v-alert variant="tonal" type="info" v-if="backend">Регистрация выполняется с моделью {{ backend }} из конфигурации. Шаблоны dlib и SFace хранятся отдельно.</v-alert>
             <v-divider  />
             <v-alert v-if="status" variant="tonal" role="status">{{ status }}</v-alert>
 
@@ -19,16 +19,17 @@
                     {{ (item.embedding_models || []).join(", ") || "Нет шаблона" }}
                 </template>
                 <template v-slot:item.actions="{ item }">
-                    <v-btn v-if="backend === 'sface'" variant="text" size="small" @click="openRegistration(item)">Добавить SFace</v-btn>
+                    <v-btn v-if="backend" variant="text" size="small" @click="openRegistration(item)">Добавить {{ backend }}</v-btn>
                     <v-btn color="error" variant="text" size="small" @click="deleteUser(item.id)" class="delete-btn"> Удалить </v-btn>
                 </template>
             </v-data-table>
         </div>
         <v-dialog v-model="dialogVisible" :persistent="registering" max-width="500">
             <v-card>
-                <v-card-title class="text-h5">{{ selectedUser ? "Регистрация шаблона SFace" : "Регистрация нового пользователя" }}</v-card-title>
+                <v-card-title class="text-h5">{{ selectedUser ? `Регистрация шаблона ${backend}` : "Регистрация нового пользователя" }}</v-card-title>
 
                 <v-card-text>
+                    <p class="mb-4">Модель шаблона: {{ backend }}.</p>
                     <div v-if="registering" class="text-center py-4" role="status" aria-live="polite">
                         <div :class="registrationStage === 'countdown' ? 'text-h2' : 'text-h6'">{{ registrationMessage }}</div>
                         <v-progress-linear v-if="registrationStage !== 'countdown'" indeterminate class="mt-4" />

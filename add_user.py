@@ -10,8 +10,8 @@ def main():
     group.add_argument('--name')
     group.add_argument('--user-id', type=int)
     args = parser.parse_args()
-    if args.user_id is not None and (args.user_id <= 0 or active_embedding_backend() != 'sface'):
-        parser.error('--user-id доступен только для SFace')
+    if args.user_id is not None and args.user_id <= 0:
+        parser.error('--user-id должен быть положительным')
     if args.name is not None and (not args.name.strip() or len(args.name.strip()) > 255):
         parser.error('Некорректное имя')
     print(f'Модель: {active_embedding_backend()}')

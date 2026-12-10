@@ -365,18 +365,25 @@ def get_audit_records(limit=50, decision=None, kind=None):
     return records
 
 
-def register_dlib_embedding(embedding, *, username):
-    """Сохраняет пользователя, шаблон и связь в одной транзакции."""
-    if not isinstance(username, str) or not 1 <= len(username.strip()) <= 255:
+def register_dlib_embedding(embedding, *, username=None, user_id=None):
+    """Сохраняет шаблон нового или существующего пользователя атомарно."""
+    if (username is None) == (user_id is None):
+        raise ValueError('Укажите имя нового или ID существующего пользователя')
+    if username is not None and (not isinstance(username, str) or not 1 <= len(username.strip()) <= 255):
         raise ValueError('Укажите имя пользователя (до 255 символов)')
     vector = np.asarray(embedding, dtype=np.float64)
     if vector.shape != (128,) or not np.isfinite(vector).all():
         raise ValueError('Некорректный эмбеддинг dlib')
     with create_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute('INSERT INTO users (username) VALUES (%s) RETURNING id',
-                        (username.strip(),))
-            user_id = cur.fetchone()[0]
+            if user_id is None:
+                cur.execute('INSERT INTO users (username) VALUES (%s) RETURNING id',
+                            (username.strip(),))
+                user_id = cur.fetchone()[0]
+            else:
+                cur.execute('SELECT id FROM users WHERE id = %s FOR UPDATE', (user_id,))
+                if cur.fetchone() is None:
+                    raise ValueError('Пользователь не найден')
             cur.execute('INSERT INTO embeddings (embedding) VALUES (%s) RETURNING id',
                         (embedding_to_string(vector),))
             embedding_id = cur.fetchone()[0]

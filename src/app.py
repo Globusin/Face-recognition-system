@@ -378,10 +378,11 @@ def add_user():
     name = request.args.get('name')
     existing_id = request.args.get('user_id')
     try:
+        backend = active_embedding_backend()
         if existing_id is not None:
             user_id = int(existing_id)
-            if user_id <= 0 or name is not None or active_embedding_backend() != 'sface':
-                raise ValueError('Укажите ID существующего пользователя для SFace')
+            if user_id <= 0 or name is not None:
+                raise ValueError('Укажите ID существующего пользователя или имя нового')
         else:
             user_id = None
             if not name or not name.strip() or len(name.strip()) > 255:
@@ -403,8 +404,8 @@ def add_user():
     except Exception as error:
         log_error(f'Ошибка регистрации шаблона: {error}')
         return jsonify(status='error', message='Не удалось сохранить шаблон'), 500
-    return jsonify(status='success', message='Биометрический шаблон зарегистрирован',
-                   backend=active_embedding_backend())
+    return jsonify(status='success', message=f'Биометрический шаблон {backend} зарегистрирован',
+                   backend=backend)
 
 
 @app.route('/api/get_users', methods=['GET'])
