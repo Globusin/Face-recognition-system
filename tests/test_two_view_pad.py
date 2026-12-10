@@ -139,7 +139,7 @@ class StereoFaceTests(unittest.TestCase):
 
     def test_curved_surface_is_not_planar(self):
         curved = self.xyz.copy()
-        curved[14:19, 2] -= 25
+        curved[11:14, 2] -= 25
         result = measure_face_geometry(*self.project(curved), self.arrays, DEFAULT_LIMITS)
         self.assertGreater(result['plane_rms_mm'], 4)
         self.assertGreater(result['nose_eye_plane_difference_mm'], 10)
@@ -175,7 +175,7 @@ class StereoFaceTests(unittest.TestCase):
     def test_landmarks_are_ordered_and_not_detected_twice(self):
         groups = {name: [(100 + index, 150)] * count
                   for index, (name, count) in enumerate(zip(LANDMARK_GROUPS, GROUP_LENGTHS))}
-        with patch('face_recognition.face_locations', return_value=[(0, 200, 200, 0)]) as detect, \
+        with patch('utils.capture.video_capture.detect_faces', return_value=[(0, 0, 200, 200)]) as detect, \
                 patch('face_recognition.face_landmarks', return_value=[groups]) as landmarks:
             points = extract_face_points(self.pair.primary.image)
             self.assertEqual(points.shape, (31, 2))
@@ -185,8 +185,8 @@ class StereoFaceTests(unittest.TestCase):
             self.assertIn('face_locations', landmarks.call_args.kwargs)
 
     def test_absent_or_multiple_faces_are_not_measurable(self):
-        for locations in ([], [(0, 50, 50, 0)] * 2):
-            with patch('face_recognition.face_locations', return_value=locations), \
+        for locations in ([], [(0, 0, 50, 50)] * 2):
+            with patch('utils.capture.video_capture.detect_faces', return_value=locations), \
                     patch('face_recognition.face_landmarks') as landmarks:
                 result = inspect_pair(self.pair, self.arrays, [1280, 720], DEFAULT_LIMITS)
                 self.assertEqual(result['status'], 'not_measurable')

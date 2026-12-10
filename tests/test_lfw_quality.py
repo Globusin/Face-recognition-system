@@ -1,6 +1,5 @@
 import numpy as np
 import os
-from sklearn.datasets import fetch_lfw_people
 import sys
 from pathlib import Path
 import cv2
@@ -8,8 +7,11 @@ import cv2
 # Добавляем путь к utils
 sys.path.append(str(Path(__file__).parent.parent))
 
-from utils.face.recognition import get_embeddings_from_image, save_embedding, check_for_similar_embeddings_in_db
+from utils.face.recognition import get_embeddings_from_image, register_active_embedding, check_for_similar_embeddings_in_db
 from utils.common.logger import log_debug
+
+# Ручной эксперимент с загрузкой датасета и записью в БД, не unit test.
+__test__ = False
 
 
 def test_recognition(images_path):
@@ -46,13 +48,13 @@ def test_recognition(images_path):
             
             person_stats['total'] += 1
             
-            if embeddings is None:
+            if embeddings is None or len(embeddings) != 1:
                 person_stats['errors'] += 1
                 continue
             
             if expected_user_id is None:
                 # Сохраняем эмбеддинг в БД и получаем ID пользователя
-                expected_user_id = save_embedding(embeddings[0])
+                expected_user_id = register_active_embedding(embeddings[0], username=person_name)
                 person_stats['total'] -= 1
                 continue
 
@@ -155,6 +157,7 @@ def save_batch_lfw_images(lfw, output_dir):
 
 
 if __name__ == "__main__":
+    from sklearn.datasets import fetch_lfw_people
     log_debug("Запуск теста на основе датасета LFW")
     
     try:

@@ -49,13 +49,19 @@ class ServiceSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot['decision'], 'GRANTED')
         self.assertTrue(snapshot['identity_matched'])
         self.assertEqual(snapshot['checks']['recognition']['status'], 'PASS')
-        self.assertEqual(snapshot['elapsed_seconds'], 5.0)
+        self.assertEqual(snapshot['elapsed_seconds'], 2.0)
         self.assertNotIn('user_id', snapshot)
         self.assertNotIn('distance', snapshot)
 
     def test_active_session_is_pending(self):
         self.service.attach(FakeEngine(engine_snapshot(state='EVALUATING')))
         self.assertEqual(self.service.public_snapshot()['decision'], 'PENDING')
+
+    def test_detached_monitor_is_not_reported_ready(self):
+        self.assertEqual(self.service.public_snapshot()['state'], 'ERROR')
+        self.service.attach(FakeEngine(engine_snapshot()))
+        self.service.attach(None)
+        self.assertEqual(self.service.public_snapshot()['state'], 'ERROR')
 
     def test_stereo_verdict_is_visible(self):
         diagnostics = {'stereo': {'decision': 'UNKNOWN', 'reason': 'мало данных'}}

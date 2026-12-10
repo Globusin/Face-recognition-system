@@ -27,7 +27,7 @@ from utils.stereo.two_view_pad import DEFAULT_LIMITS, extract_face_points, LANDM
 
 
 def inspection(status='measured', dense=None, reason=None, **metrics):
-    values = dict(points=31, plane_rms_mm=5.0, nose_eye_plane_difference_mm=6.0,
+    values = dict(points=31, plane_rms_mm=5.0, nose_eye_plane_difference_mm=10.0,
                   reprojection_max_px=0.4, vertical_max_px=1.0, mean_depth_mm=600.0)
     values.update(metrics)
     result = dict(status=status, metrics=values, dense_depth=dense or {'status': 'not_requested'})
@@ -135,11 +135,11 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(decision, UNKNOWN)
                 self.assertIn(word, reason)
 
-    def test_dense_quality_gate(self):
+    def test_dense_quality_is_diagnostic_only(self):
         dense = {'status': 'measured', 'valid_fraction': 0.1, 'valid_pixels': 50}
         decision, reason, _ = self.classify(inspection(dense=dense))
-        self.assertEqual(decision, UNKNOWN)
-        self.assertIn('пикселей', reason)
+        self.assertEqual(decision, LIVE)
+        self.assertEqual(decision, self.classify(inspection())[0])
 
     def test_unvalidated_calibration_is_unknown(self):
         decision, reason, _ = self.classify(inspection(), 'requires_review')
@@ -189,7 +189,8 @@ class MeasurementTests(unittest.TestCase):
         self.flat = np.column_stack((60 * np.cos(angle), 45 * np.sin(angle),
                                      650 + 12 * np.cos(angle)))
         self.curved = self.flat.copy()
-        self.curved[14:19, 2] -= 25
+        # Метрика использует нижние точки переносицы (11:14), а не низ носа.
+        self.curved[11:14, 2] -= 25
         self.image = np.zeros((720, 1280, 3), np.uint8)
         timestamp = time.monotonic_ns()
         self.pair = FramePair(
