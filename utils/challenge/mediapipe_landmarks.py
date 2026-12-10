@@ -1,5 +1,6 @@
 """MediaPipe Face Landmarker для заданий; независимая модель, не извлекает embeddings."""
 import hashlib
+import math
 import threading
 from contextlib import contextmanager
 from functools import wraps
@@ -64,6 +65,26 @@ class VideoStream:
     def __init__(self):
         self.detector = None
         self.last_ms = None
+        self.roi = None
+        self.image_size = None
+
+    def crop(self, rgb, location):
+        height, width = rgb.shape[:2]
+        top, right, bottom, left = location
+        if self.roi is not None and self.image_size == (width, height):
+            x1, y1, x2, y2 = self.roi
+            if x1 <= left and top >= y1 and right <= x2 and bottom <= y2:
+                return rgb[y1:y2, x1:x2], self.roi
+        # Запас 60% с каждой стороны сохраняет лоб, подбородок и поворот.
+        pad_x, pad_y = .6*(right-left), .6*(bottom-top)
+        roi = (max(0, math.floor(left-pad_x)), max(0, math.floor(top-pad_y)),
+               min(width, math.ceil(right+pad_x)), min(height, math.ceil(bottom+pad_y)))
+        # При изменении системы координат старый внутренний трек непригоден.
+        if self.roi is not None:
+            self.close()
+        self.roi, self.image_size = roi, (width, height)
+        x1, y1, x2, y2 = roi
+        return rgb[y1:y2, x1:x2], roi
 
     def close(self):
         if self.detector is not None:
@@ -185,7 +206,11 @@ def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
             face_box = boxes[0]
         location = known_face_location(face_box, scale, rgb.shape[:2])
     with record_duration(durations, 'landmarks'):
-        points, matrix = detect_mesh(rgb, timestamp)
+        with video_stream() as stream:
+            cropped, roi = stream.crop(rgb, location)
+            points, matrix = detect_mesh(cropped, timestamp)
+        # Все геометрические вычисления и наложение точек остаются в системе полного кадра.
+        points = points + np.array(roi[:2], dtype=float)
         check_mesh_roi(points, location)
         left, right, yaw, pose_points = mesh_geometry(points)
     embedding = None
@@ -201,5 +226,8 @@ def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
     with record_duration(durations, 'head_pose'):
         pose = estimate_head_pose(None, rgb.shape[1::-1], image_points=pose_points)
         mesh_pose = native_pose(matrix)
+        mesh_pose['roi_xyxy'] = list(roi)
+        mesh_pose['image_size'] = list(rgb.shape[1::-1])
+        mesh_pose['input_size'] = [roi[2]-roi[0], roi[3]-roi[1]]
     overlay = tuple((round(x/scale), round(y/scale)) for x,y in points) if include_landmarks else None
     return FaceObservation(timestamp, left, right, yaw, embedding, pose, overlay, mesh_pose)

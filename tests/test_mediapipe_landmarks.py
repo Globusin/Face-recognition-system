@@ -75,6 +75,38 @@ class MediaPipeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     detect_mesh(rgb, 1.)
 
+    def test_crop_stays_fixed_and_resets_tracker_on_shift(self):
+        image = np.zeros((480,640,3), np.uint8)
+        stream = VideoStream()
+        cropped, roi = stream.crop(image, (150,300,250,200))
+        self.assertEqual(roi, (140,90,360,310))
+        self.assertEqual(cropped.shape[:2], (220,220))
+        detector = Mock()
+        stream.detector = detector
+        _, unchanged = stream.crop(image, (155,305,255,205))
+        self.assertEqual(unchanged, roi)
+        detector.close.assert_not_called()
+        _, moved = stream.crop(image, (150,530,250,430))
+        self.assertNotEqual(moved, roi)
+        detector.close.assert_called_once()
+
+    def test_roi_points_restored_to_full_frame(self):
+        # ROI (140,90,360,310) вокруг YuNet box (200,150,100,100).
+        full = sample_mesh() + [150,110]
+        local = full - [140,90]
+        with patch('utils.challenge.mediapipe_landmarks.detect_mesh',
+                   return_value=(local, np.eye(4))) as detect, \
+                patch('utils.challenge.mediapipe_landmarks.estimate_head_pose',
+                      return_value={'status':'estimated'}) as pose:
+            result = observe_face(np.zeros((480,640,3), np.uint8), 1.,
+                                  verify_identity=False, face_box=(200,150,100,100),
+                                  landmark_backend='mediapipe', include_landmarks=True)
+        self.assertEqual(detect.call_args.args[0].shape[:2], (220,220))
+        self.assertEqual(result.mesh_pose['roi_xyxy'], [140,90,360,310])
+        np.testing.assert_array_equal(result.landmarks, full)
+        np.testing.assert_array_equal(pose.call_args.kwargs['image_points'][0], full[NOSE])
+        self.assertEqual(pose.call_args.args[1], (640,480))
+
     def test_video_timestamps_and_lifetime(self):
         import utils.challenge.mediapipe_landmarks as module
         mp = SimpleNamespace(Image=Mock(), ImageFormat=SimpleNamespace(SRGB=1))
