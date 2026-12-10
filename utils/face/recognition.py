@@ -159,7 +159,7 @@ def register_active_embedding(embedding, *, username=None, user_id=None):
         return register_sface_embedding(embedding, username=username, user_id=user_id)
     if user_id is not None:
         raise ValueError('Повторная регистрация существующего ID доступна для SFace')
-    return add_new_user_with_embedding(username, save_embedding(embedding))
+    return register_dlib_embedding(embedding, username=username)
 
 def add_new_user_with_embedding(username, embedding_id):
     return save_user_with_embedding(username, embedding_id)

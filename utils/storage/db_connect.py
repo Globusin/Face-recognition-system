@@ -53,10 +53,10 @@ def create_connection():
     port = db_config.get('port', 5433)
     dbname = db_config.get('name', 'face-recognition')
     user = db_config.get('user', 'postgres')
-    password = db_config.get('password', 'fID3P8zg')
-    
-    connection_string = f"host={host} port={port} dbname={dbname} user={user} password={password}"
-    return psycopg.connect(connection_string, connect_timeout=5)
+    password = db_config.get('password', '')
+
+    return psycopg.connect(host=host, port=port, dbname=dbname, user=user,
+                           password=password, connect_timeout=5)
 
 def initialize_pgvector():
     """Устанавливает расширение pgvector в базе данных"""
@@ -363,6 +363,26 @@ def get_audit_records(limit=50, decision=None, kind=None):
             'details': row[12],
         })
     return records
+
+
+def register_dlib_embedding(embedding, *, username):
+    """Сохраняет пользователя, шаблон и связь в одной транзакции."""
+    if not isinstance(username, str) or not 1 <= len(username.strip()) <= 255:
+        raise ValueError('Укажите имя пользователя (до 255 символов)')
+    vector = np.asarray(embedding, dtype=np.float64)
+    if vector.shape != (128,) or not np.isfinite(vector).all():
+        raise ValueError('Некорректный эмбеддинг dlib')
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute('INSERT INTO users (username) VALUES (%s) RETURNING id',
+                        (username.strip(),))
+            user_id = cur.fetchone()[0]
+            cur.execute('INSERT INTO embeddings (embedding) VALUES (%s) RETURNING id',
+                        (embedding_to_string(vector),))
+            embedding_id = cur.fetchone()[0]
+            cur.execute('INSERT INTO users_to_embeddings (user_id, embedding_id) VALUES (%s, %s)',
+                        (user_id, embedding_id))
+            return user_id
 
 
 def add_user_embedding(embedding):

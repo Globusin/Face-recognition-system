@@ -81,8 +81,12 @@ def run_monitoring(stop_event=None):
 
     # Загружаем конфигурацию и применяем политику, сохранённую администратором
     config = load_config()
-    if config.get('authentication'):
+    policy_error = ''
+    try:
         config = apply_override(config, load_override(policy_path(config)))
+    except ValueError as error:
+        log_error(f'Политика допуска недоступна: {error}')
+        policy_error = 'policy_config_error'
     audit = config.get('audit') or {}
     if audit and audit.get('enabled', True):
         authentication_service.configure_audit(PostgresAudit())
@@ -120,6 +124,7 @@ def run_monitoring(stop_event=None):
 
     try:
         policy = AccessPolicy.from_config(config)
+        policy.config_error = policy_error
     except ValueError as error:
         # Ошибка конфигурации политики запрещает допуск, а не отключает проверки
         log_error(f'Политика допуска недоступна: {error}')

@@ -6,6 +6,7 @@
 
 import copy
 import json
+import tempfile
 from pathlib import Path
 
 from utils.paths import PROJECT_ROOT
@@ -23,9 +24,19 @@ def policy_path(config):
 def load_override(path):
     try:
         data = json.loads(Path(path).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as error:
+        raise ValueError('Не удалось прочитать сохранённую политику допуска') from error
+    if not isinstance(data, dict):
+        raise ValueError('Неверный формат сохранённой политики допуска')
+    for section, keys in (('stereo_liveness', ('mode',)),
+                          ('challenge_response', ('policy', 'pipeline_count'))):
+        if (not isinstance(data.get(section), dict)
+                or any(key not in data[section] for key in keys)):
+            raise ValueError('Неполная сохранённая политика допуска')
+    validate_values(policy_values(data))
+    return data
 
 
 def apply_override(config, override):
@@ -87,9 +98,13 @@ def save_override(path, values):
             'pipeline_count': values['challenge_count'],
         },
     }
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + '\n',
-        encoding='utf-8',
-    )
-    temporary.replace(path)
+    # У параллельных запросов должны быть разные временные файлы
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                     prefix=path.name + '.', suffix='.tmp', delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(json.dumps(payload, ensure_ascii=False, indent=2) + '\n')
+            file.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)

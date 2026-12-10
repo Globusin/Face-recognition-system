@@ -129,7 +129,12 @@ class CameraReader:
                 f"Камера {self.role} не открылась"
             )
 
-        self._apply_settings()
+        try:
+            self._apply_settings()
+        except Exception:
+            self.capture.release()
+            self.capture = None
+            raise
         self.stop_event.clear()
         self.thread = threading.Thread(
             target=self._read_loop,
@@ -168,6 +173,22 @@ class CameraReader:
         )
 
     def _read_loop(self):
+        capture = self.capture
+        try:
+            self._capture_frames()
+        except Exception as error:
+            self.error = 'Ошибка получения кадров'
+            log_error(f'{self.role}: {self.error}: {error}')
+        finally:
+            with self.condition:
+                self.frames.clear()
+                self.condition.notify_all()
+            try:
+                capture.release()
+            except Exception as error:
+                log_error(f'{self.role}: ошибка освобождения камеры: {error}')
+
+    def _capture_frames(self):
         consecutive_failures = 0
 
         while not self.stop_event.is_set():
@@ -253,6 +274,8 @@ class CameraReader:
 
     def stop(self):
         self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
         if self.capture is not None:
             self.capture.release()
         if self.thread is not None:
@@ -309,7 +332,7 @@ class CameraManager:
         capture_factory=cv2.VideoCapture,
         use_process_lock=True,
     ):
-        self.config = config or load_config()
+        self.config = load_config() if config is None else config
         self.cameras_config = self.config.get('cameras', {})
         self.dual_mode = (
             self.cameras_config.get('enabled', False)
@@ -476,6 +499,12 @@ class CameraManager:
         for reader in self.readers.values():
             reader.stop()
         self.readers.clear()
+        # Нельзя использовать пары или половины пар от предыдущего запуска.
+        with self.pairer.condition:
+            self.pairer.primary_frames.clear()
+            self.pairer.secondary_frames.clear()
+            self.pairer.pairs.clear()
+            self.pairer.condition.notify_all()
 
     def _get_process_lock(self):
         """Не даёт двум процессам одновременно использовать камеры"""

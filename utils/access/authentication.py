@@ -279,10 +279,10 @@ class AuthenticationEngine:
                     self.session.unlock_attempted = True
                     # Даже неудачный unlock может частично сработать на оборудовании
                     self._door_deadline = self.clock() + self.door_open_seconds
+                    self.maintenance.door_open.set()
                     if not self.lock_controller.unlock():
                         self.fail('unlock_failed')
                         return
-                    self.maintenance.door_open.set()
                     if not self._active(session_id):
                         self._close_door()
                         return

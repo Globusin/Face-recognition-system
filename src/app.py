@@ -153,7 +153,9 @@ def challenge_action(action):
 @app.post('/api/calibration/frame/<role>')
 @calibration_admin
 def calibration_frame(role):
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(message='Неверный формат запроса'), 400
     image = calibration_session.download_frame(data.get('session_id'), data.get('observation_id'), role)
     response = Response(image, mimetype='image/png')
     response.headers['Content-Disposition'] = f'attachment; filename="calibration_{role}.png"'
@@ -164,7 +166,7 @@ def calibration_frame(role):
 @app.post('/api/calibration/<action>')
 @calibration_admin
 def calibration_action(action):
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(message='Неверный формат запроса'), 400
     if action == 'start':
@@ -331,9 +333,12 @@ def authentication_history():
 @app.get('/api/authentication/policy')
 def authentication_policy():
     config = load_config()
-    effective = policy_values(apply_override(
-        config, load_override(policy_path(config)),
-    ))
+    try:
+        effective = policy_values(apply_override(
+            config, load_override(policy_path(config)),
+        ))
+    except ValueError:
+        return jsonify(message='Не удалось прочитать сохранённую политику допуска'), 503
     running = authentication_service.running_policy()
     running_values = None
     if running is not None:
@@ -420,4 +425,5 @@ def delete_user(user_id):
         else:
             return jsonify({'status': 'error', 'message': 'Пользователь не найден'}), 404
     except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        log_error(f'Ошибка удаления пользователя: {e}')
+        return jsonify(status='error', message='Не удалось удалить пользователя'), 500

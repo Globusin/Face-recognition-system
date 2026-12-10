@@ -86,7 +86,7 @@ export default {
             dialogVisible: false,
         };
     },
-    activated() {
+    mounted() {
         this.loadUsers();
     },
     beforeUnmount() {
