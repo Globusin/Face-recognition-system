@@ -65,7 +65,7 @@
             <div v-if="result.stage === 'baseline' && result.diagnostics" class="d-flex flex-column ga-2">
                 <span>{{ preparationReason }}</span>
                 <template v-if="result.diagnostics.left_ear != null">
-                    <span>EAR: левый {{ result.diagnostics.left_ear.toFixed(3) }} · правый {{ result.diagnostics.right_ear.toFixed(3) }} · пределы {{ result.diagnostics.ear_min }}–{{ result.diagnostics.ear_max }}</span>
+                    <span>EAR: левый {{ result.diagnostics.left_ear.toFixed(3) }} · правый {{ result.diagnostics.right_ear.toFixed(3) }}</span>
                     <span>Положение головы: {{ result.diagnostics.yaw.toFixed(3) }}{{ result.diagnostics.motion_unit === 'deg' ? '°' : '' }} · модуль меньше {{ result.diagnostics.yaw_limit }}</span>
                     <span>Наблюдений: {{ result.diagnostics.samples || 0 }} / минимум 3 · длительность {{ (result.diagnostics.duration_seconds || 0).toFixed(2) }} с / {{ result.diagnostics.required_seconds ?? '—' }} с</span>
                 </template>
@@ -117,7 +117,7 @@ const instructions = {
 };
 const reasons = {
     cancelled: 'Проверка остановлена', timeout: 'Время выполнения задания истекло',
-    baseline_timeout: 'Не удалось получить исходное положение: смотрите прямо, глаза открыты',
+    baseline_timeout: 'Не удалось получить исходное положение: смотрите прямо',
     face_lost: 'Лицо потеряно', multiple_faces: 'В кадре несколько лиц',
     landmarks_not_detected: 'Не удалось определить точки лица', stale_frame: 'Кадры устарели или приходят слишком редко',
     identity_changed: 'Нарушена непрерывность наблюдения за участником',
@@ -171,7 +171,7 @@ export default {
             if (this.result.stage === 'processing') return 'Обработка… Подождите';
             if (this.result.stage === 'saving_video') return 'Сохранение диагностического видео…';
             if (this.result.stage === 'task_passed') return 'Задание выполнено';
-            if (this.result.stage === 'baseline') return 'Смотрите прямо, держите глаза открытыми';
+            if (this.result.stage === 'baseline') return 'Смотрите прямо';
             if (this.result.stage === 'return') return 'Вернитесь в исходное положение';
             return instructions[this.result.command] || ({ idle: 'Ожидание', starting: 'Подготовка', passed: 'Проверка завершена', failed: 'Проверка не пройдена' }[this.result.stage]) || 'Подготовка';
         },

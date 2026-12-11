@@ -20,7 +20,7 @@ from utils.device.display import DisplayState, NullDisplay
 from utils.face.face_observations import ObservationRejected
 from utils.face.recognition import get_embeddings_from_frame, match_embedding
 
-PROMPT_BASELINE = 'Смотрите\nпрямо\nГлаза открыты'
+PROMPT_BASELINE = 'Смотрите\nпрямо'
 PROMPT_RETURN = 'Вернитесь\nв исходное\nположение'
 
 

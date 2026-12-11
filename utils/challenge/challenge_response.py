@@ -277,10 +277,14 @@ class ChallengeFlow:
         turn = self.settings['turn_angle_deg'] if self.angular else self.settings['turn_ratio']
         neutral_limit = self.settings['neutral_angle_deg'] if self.angular else self.settings['neutral_ratio']
         direction = 1 if command == 'TURN_LEFT' else -1
-        active = (bool(np.all(np.array([observation.left_eye, observation.right_eye])
-                              / self.baseline[:2] < self.settings['closed_ratio']))
-                  if command == 'BLINK' else bool(direction*delta > turn and eyes_open))
-        return value, delta, eyes_open, active, bool(abs(delta) < neutral_limit and eyes_open)
+        if command == 'BLINK':
+            active = bool(np.all(np.array([observation.left_eye, observation.right_eye])
+                                 / self.baseline[:2] < self.settings['closed_ratio']))
+            neutral = abs(delta) < neutral_limit and eyes_open
+        else:
+            active = direction * delta > turn
+            neutral = abs(delta) < neutral_limit
+        return value, delta, eyes_open, active, neutral
 
     def task_time(self, timestamp):
         """Времена в отчёте относительно начала сессии, в секундах"""
@@ -391,7 +395,6 @@ class ChallengeFlow:
 
         if self.stage == 'baseline':
             self.observation_status = 'face_found'
-            eyes_open = 0.18 <= observation.left_eye <= 0.45 and 0.18 <= observation.right_eye <= 0.45
             try:
                 motion = self.motion_value(observation)
             except ValueError as error:
@@ -400,13 +403,11 @@ class ChallengeFlow:
             limit = self.settings['baseline_angle_limit_deg'] if self.angular else self.settings['neutral_ratio']
             if self.angular and self.neutral_samples and self.pose_roi(observation) != self.pose_roi(self.neutral_samples[-1]):
                 self.neutral_samples.clear()
-            head_straight = abs(motion) < limit
-            neutral = eyes_open and head_straight
+            neutral = abs(motion) < limit
             self.diagnostics = dict(left_ear=float(observation.left_eye), right_ear=float(observation.right_eye),
-                                    yaw=motion, ear_min=0.18, ear_max=0.45,
+                                    yaw=motion,
                                     yaw_limit=limit, motion_unit='deg' if self.angular else 'ratio',
-                                    reason='eyes_not_open' if not eyes_open else
-                                    'head_not_straight' if not head_straight else 'collecting')
+                                    reason='collecting' if neutral else 'head_not_straight')
             if not neutral:
                 self.neutral_samples.clear()
                 return
@@ -477,7 +478,7 @@ class ChallengeFlow:
         if self.stage == 'prompt' or observation.timestamp <= self.stage_started:
             return
         try:
-            _, _, eyes_open, active, neutral = self.motion_metrics(observation, self.command)
+            _, _, _, active, neutral = self.motion_metrics(observation, self.command)
         except ValueError as error:
             self.fail(str(error), now)
             return

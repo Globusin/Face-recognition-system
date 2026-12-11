@@ -159,7 +159,7 @@ class ChallengeSession:
                     if flow.finished:
                         break
                     if flow.stage != last_stage:
-                        detail = 'Смотрите\nпрямо\nГлаза открыты' if flow.stage == 'baseline' else 'Вернитесь\nв исходное\nположение'
+                        detail = 'Смотрите\nпрямо' if flow.stage == 'baseline' else 'Вернитесь\nв исходное\nположение'
                         display.show_state(DisplayState.CHALLENGE, detail)
                         last_stage = flow.stage
                     with measure_time('Задания: свежий кадр'):

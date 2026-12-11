@@ -67,7 +67,7 @@ export default {
             if (this.auth.state === 'GRANTED' && !this.auth.door_open) return 'Дождитесь следующей попытки.';
             if (this.auth.state === 'CHALLENGE') {
                 const hints = {
-                    baseline: 'Держите глаза открытыми и смотрите прямо.',
+                    baseline: 'Смотрите прямо.',
                     instruction: 'Дождитесь окончания отсчёта, затем выполните команду.',
                     recording: 'Выполните действие и вернитесь в исходное положение.',
                     processing: 'Подождите окончания обработки. Оставайтесь перед камерой.',

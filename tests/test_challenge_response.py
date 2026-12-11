@@ -120,7 +120,7 @@ class ChallengeFlowTests(unittest.TestCase):
         self.assertEqual(flow.stage, 'baseline')
         self.assertIsNone(flow.snapshot(100)['remaining_seconds'])
         flow.feed(observation(100, eye=.1), 100)
-        self.assertEqual(flow.diagnostics['reason'], 'eyes_not_open')
+        self.assertEqual(flow.diagnostics['reason'], 'collecting')
         flow.feed(observation(100.1, yaw=.3), 100.1)
         self.assertEqual(flow.diagnostics['reason'], 'head_not_straight')
         flow.wait_for_baseline('face_lost')
