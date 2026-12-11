@@ -78,13 +78,15 @@ class AuthenticationEngine:
                  policy=None,
                  on_state: Optional[Callable] = None,
                  on_finish: Optional[Callable] = None):
-        for value in (session_timeout, cooldown_seconds, door_open_seconds):
+        for value in (cooldown_seconds, door_open_seconds):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('Интервалы аутентификации должны быть положительными')
         self.lock_controller = lock_controller
         self.maintenance = maintenance
         self.stop_event = stop_event
-        self.session_timeout = session_timeout
+        if session_timeout is not None and (not math.isfinite(session_timeout) or session_timeout <= 0):
+            raise ValueError('Лимит сессии должен быть положительным')
+        self.session_timeout = math.inf if session_timeout is None else session_timeout
         self.cooldown_seconds = cooldown_seconds
         self.door_open_seconds = door_open_seconds
         self.clock = clock

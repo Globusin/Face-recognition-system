@@ -187,10 +187,9 @@ logging:
   level: "INFO"  # Уровень логирования: DEBUG, INFO, WARNING, ERROR
   file: "logs/app.log"  # Путь к файлу логов
 
-# Лимит сессии, включая распознавание и задания. При включённой политике
-# заданий baseline_timeout и action_timeout должны в него укладываться.
 authentication:
-  session_timeout_seconds: 60.0  # общий предел: распознавание, отсчёт, запись, анализ и проверка личности
+  recognition_timeout_seconds: 15.0  # сбор кадров, эмбеддинги и поиск в БД
+  identity_timeout_seconds: 10.0     # повторная проверка личности
   policy_file: "data/security/authentication-policy.json"  # Переопределение из админ-панели
   capture:
     max_frame_age_seconds: 1.0  # Возраст кадра с учётом детекции на Raspberry Pi

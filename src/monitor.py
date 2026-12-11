@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+import math
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent))
@@ -57,6 +59,8 @@ REASON_TEXT = {
     'challenge_not_passed': 'Задание\nне выполнено',
     'challenge_required': 'Нужно\nзадание',
     'timeout': 'Время\nвышло',
+    'recognition_timeout': 'Распознавание\nслишком долгое',
+    'identity_timeout': 'Проверка лица\nслишком долгая',
     'session_timeout': 'Время сессии\nвышло',
     'action_timeout': 'Время записи\nвышло',
     'processing_timeout': 'Обработка\nслишком долгая',
@@ -189,9 +193,15 @@ def run_monitoring(stop_event=None):
         challenge_check = UnavailableChallengeCheck('challenge_config_error')
 
     settings = config.get('authentication', {})
+    recognition_timeout = settings.get('recognition_timeout_seconds', 15.0)
+    identity_timeout = settings.get('identity_timeout_seconds', 10.0)
+    for value in (recognition_timeout, identity_timeout):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError('Лимиты распознавания и проверки личности должны быть положительными')
+
     engine = AuthenticationEngine(
         lock_controller, maintenance, stop_event,
-        session_timeout=settings.get('session_timeout_seconds', 60.0),
+        session_timeout=None,
         cooldown_seconds=detection_interval,
         door_open_seconds=door_open_time,
         stereo_check=stereo_check,
@@ -279,21 +289,25 @@ def run_monitoring(stop_event=None):
                                     # продолжает сбор кадров
                                     on_pair = lambda pair: stereo_worker.submit(session_id, pair)
                                 try:
-                                    return recognize_face_from_camera(
+                                    deadline = time.monotonic() + recognition_timeout
+                                    result = recognize_face_from_camera(
                                         observation_source=tracked_source,
-                                        deadline=engine.session.deadline,
+                                        deadline=deadline,
                                         on_pair=on_pair,
                                         embedding_worker=embedding_worker,
                                     )
+                                    tracked_source.check_cancelled(deadline)
+                                    return result
                                 except ObservationRejected as error:
-                                    engine.cancel(str(error))
+                                    engine.cancel('recognition_timeout' if str(error) == 'timeout' else str(error))
                                     return False, None, None
 
                             def confirm_recovery(session):
+                                deadline = time.monotonic() + identity_timeout
                                 def verify(observation):
                                     embeddings = embedding_worker.compute(
                                         observation.primary.image, observation.face_box,
-                                        lambda: tracked_source.check_cancelled(session.deadline),
+                                        lambda: tracked_source.check_cancelled(deadline),
                                     )
                                     if embeddings is None or not len(embeddings):
                                         return False
@@ -301,11 +315,11 @@ def run_monitoring(stop_event=None):
                                     return user_id == session.user_id
 
                                 try:
-                                    return tracked_source.confirm_recovery(
-                                        verify, session.deadline,
-                                    )
+                                    reason = tracked_source.confirm_recovery(verify, deadline)
+                                    tracked_source.check_cancelled(deadline)
+                                    return reason
                                 except ObservationRejected as error:
-                                    return str(error)
+                                    return 'identity_timeout' if str(error) == 'timeout' else str(error)
 
                             if challenge_check is not None:
                                 challenge_check.bind(tracked_source)

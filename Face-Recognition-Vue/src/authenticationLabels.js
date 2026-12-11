@@ -37,6 +37,8 @@ export const REASON_LABELS = {
   identity_changed: 'Перед камерой другой человек',
   identity_not_measured: 'Личность после задания не подтверждена',
   timeout: 'Время ожидания истекло',
+  recognition_timeout: 'Истекло время распознавания',
+  identity_timeout: 'Истекло время повторной проверки личности',
   session_timeout: 'Истекло общее время аутентификации',
   action_timeout: 'Истекло время записи движения',
   processing_timeout: 'Истекло время обработки записи',

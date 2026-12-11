@@ -61,6 +61,7 @@ def build_challenge_check(config, display, policy, on_progress=None, *, embeddin
         return UnavailableChallengeCheck(f'challenge_config_error: {error}')
 
     settings['count'] = policy.challenge_count
+    settings['identity_timeout'] = config.get('authentication', {}).get('identity_timeout_seconds', 10.0)
     return ChallengeCheck(settings, policy, display, on_progress=on_progress,
                           embedding_worker=embedding_worker)
 
@@ -139,9 +140,15 @@ class ChallengeCheck:
                     break
 
                 try:
-                    observation = self.source.next(session.deadline)
+                    baseline = flow.stage == 'baseline'
+                    limit = self.settings['baseline_timeout' if baseline else 'action_timeout']
+                    stage_deadline = flow.stage_started + limit
+                    observation = self.source.next(min(session.deadline, stage_deadline))
                 except ObservationRejected as error:
-                    flow.fail(str(error), self.clock())
+                    reason = str(error)
+                    if reason == 'timeout' and stage_deadline < session.deadline:
+                        reason = 'baseline_timeout' if baseline else 'action_timeout'
+                    flow.fail(reason, self.clock())
                     break
                 except CameraUnavailableError:
                     flow.fail('camera_unavailable', self.clock())
@@ -202,9 +209,10 @@ class ChallengeCheck:
             return CheckResult(CheckStatus.FAIL, flow.reason or 'challenge_failed')
         if last_observation is None:
             return CheckResult(CheckStatus.FAIL, 'identity_not_measured')
+        deadline = min(session.deadline, self.clock() + self.settings.get('identity_timeout', 10.0))
         if self.settings['processing_mode'] == 'buffered':
             try:
-                last_observation = self.source.next(session.deadline, not_before=self.clock())
+                last_observation = self.source.next(deadline, not_before=self.clock())
                 if last_observation is None:
                     return CheckResult(CheckStatus.FAIL, 'face_lost')
                 if last_observation.track_id != session.tracked_face_id:
@@ -213,7 +221,9 @@ class ChallengeCheck:
                 return CheckResult(CheckStatus.FAIL, str(error))
             except CameraUnavailableError:
                 return CheckResult(CheckStatus.FAIL, 'camera_unavailable')
-        failure = self._identity_failure(last_observation, session)
+        failure = self._identity_failure(last_observation, session, deadline)
+        if self.clock() >= deadline:
+            return CheckResult(CheckStatus.FAIL, 'identity_timeout')
         if failure is not None:
             return CheckResult(CheckStatus.FAIL, failure)
         return CheckResult(CheckStatus.PASS, 'challenge_passed')
@@ -254,7 +264,7 @@ class ChallengeCheck:
             'result': None if stage is not None else snapshot['result'],
         })
 
-    def _identity_failure(self, observation, session):
+    def _identity_failure(self, observation, session, deadline):
         """Один эмбеддинг после задания должен принадлежать тому же пользователю"""
         try:
             if self.embedding_worker is None:
@@ -264,7 +274,7 @@ class ChallengeCheck:
             else:
                 embeddings = self.embedding_worker.compute(
                     observation.primary.image, observation.face_box,
-                    lambda: self.source.check_cancelled(session.deadline),
+                    lambda: self.source.check_cancelled(deadline),
                 )
             if not embeddings:
                 return 'identity_not_measured'

@@ -463,13 +463,14 @@ class StereoCheck:
 
     def _measure(self, session):
         result = None
+        deadline = self.clock() + self.timeout + self.retry_wait_seconds
         retries = 0
         outcome = 'not_needed'
         try:
             if self.worker is not None:
                 result = self.worker.take(session.session_id, self.timeout)
             elif self.source is not None:
-                observation = self.source.next(session.deadline)
+                observation = self.source.next(min(session.deadline, deadline))
                 if observation is None or observation.pair is None:
                     return None
                 result = self.diagnostics.measure(observation.pair)
@@ -479,7 +480,7 @@ class StereoCheck:
             if self._is_stale(result):
                 outcome = 'source_unavailable'
                 if self.source is not None:
-                    retry_deadline = min(session.deadline,
+                    retry_deadline = min(session.deadline, deadline,
                                          self.clock() + self.retry_wait_seconds)
                     outcome = 'limit_reached'
                     while self._is_stale(result) and retries < 2:
@@ -513,6 +514,8 @@ class StereoCheck:
         except Exception as error:
             outcome = 'interrupted'
             log_warning(f'Стерео-проверка недоступна: {error}')
+        if self.clock() >= deadline:
+            return None
         if result is not None:
             result = dict(result, stale_retries=retries, retry_outcome=outcome)
         return result
