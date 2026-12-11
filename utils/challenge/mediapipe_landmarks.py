@@ -212,7 +212,7 @@ def native_pose(matrix):
 
 
 def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
-                 face_box=None, include_landmarks=False):
+                 face_box=None, include_landmarks=False, include_solvepnp=True):
     from utils.challenge.challenge_response import FaceObservation, known_face_location
     from utils.capture.video_capture import detect_faces
     with record_duration(durations, 'image_preparation'):
@@ -244,8 +244,11 @@ def observe_mesh(image, timestamp, durations=None, *, verify_identity=True,
         if len(encodings) != 1:
             raise ValueError('landmarks_not_detected')
         embedding = np.asarray(encodings[0])
-    with record_duration(durations, 'head_pose'):
-        pose = estimate_head_pose(None, rgb.shape[1::-1], image_points=pose_points)
+    pose = None
+    if include_solvepnp:
+        with record_duration(durations, 'head_pose'):
+            pose = estimate_head_pose(None, rgb.shape[1::-1], image_points=pose_points)
+    with record_duration(durations, 'mesh_pose'):
         mesh_pose = native_pose(matrix)
         mesh_pose['running_mode'] = 'VIDEO'
         mesh_pose['roi_xyxy'] = list(roi)

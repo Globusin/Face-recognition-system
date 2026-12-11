@@ -162,6 +162,8 @@ class ChallengeCheck:
 
                 kwargs = ({'landmark_backend': self.settings['landmark_backend']}
                           if self.settings.get('landmark_backend', 'dlib') != 'dlib' else {})
+                if flow.angular:
+                    kwargs['include_solvepnp'] = False
                 face = observe_face(
                     observation.primary.image,
                     observation.primary.timestamp_ns / 1e9,

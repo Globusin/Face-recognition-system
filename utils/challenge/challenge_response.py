@@ -144,11 +144,12 @@ def diagnostic_landmarks(face, scale=1.0):
 
 
 def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None,
-                 include_landmarks=False, landmark_backend='dlib'):
+                 include_landmarks=False, landmark_backend='dlib', include_solvepnp=True):
     if landmark_backend == 'mediapipe':
         from utils.challenge.mediapipe_landmarks import observe_mesh
         return observe_mesh(image, timestamp, durations, verify_identity=verify_identity,
-                            face_box=face_box, include_landmarks=include_landmarks)
+                            face_box=face_box, include_landmarks=include_landmarks,
+                            include_solvepnp=include_solvepnp)
     if landmark_backend != 'dlib':
         raise ValueError('Неизвестная модель ключевых точек')
     import face_recognition

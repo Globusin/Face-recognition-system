@@ -110,6 +110,17 @@ class MediaPipeTests(unittest.TestCase):
         self.assertEqual(pose.call_args.kwargs['image_points'].shape, (6,2))
         json.dumps(result.mesh_pose, allow_nan=False)
 
+    def test_native_pose_available_without_solvepnp(self):
+        with patch('utils.challenge.mediapipe_landmarks.detect_mesh',
+                   return_value=(sample_mesh(), np.eye(4))), \
+                patch('utils.challenge.mediapipe_landmarks.estimate_head_pose') as pose:
+            result = observe_face(np.zeros((180, 200, 3), np.uint8), 1.,
+                                  verify_identity=False, face_box=(40, 30, 120, 120),
+                                  landmark_backend='mediapipe', include_solvepnp=False)
+        pose.assert_not_called()
+        self.assertIsNone(result.head_pose)
+        self.assertEqual(result.mesh_pose['yaw_deg'], 0)
+
     def test_no_fallback_when_backend_unavailable(self):
         with patch('utils.challenge.mediapipe_landmarks.detect_mesh',
                    side_effect=LandmarkBackendUnavailable('unavailable')):

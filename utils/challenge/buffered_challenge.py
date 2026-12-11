@@ -103,6 +103,8 @@ def analyze_frames(flow, frames, initial_box, check, *, min_overlap=.25, clock=t
     task['selected_frames'] = len(selected)
     backend = flow.settings.get('landmark_backend', 'dlib')
     backend_kwargs = {'landmark_backend': backend} if backend != 'dlib' else {}
+    if flow.angular and not record_trace:
+        backend_kwargs['include_solvepnp'] = False
     if record_trace:
         task['landmark_backend'] = backend
     trace = [] if record_trace else None
