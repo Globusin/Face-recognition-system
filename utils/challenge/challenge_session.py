@@ -9,12 +9,12 @@ from datetime import datetime, timezone
 from utils.capture.camera_manager import get_camera_manager
 from utils.common.config_loader import load_config
 from utils.device.display import DisplayState, NullDisplay
-from utils.challenge.challenge_display import show_turn, show_processing, show_result
+from utils.challenge.challenge_display import show_result
 from utils.challenge.diagnostic_video import save_diagnostic_video
 from utils.challenge.mediapipe_landmarks import scoped_video
 from utils.challenge.challenge_response import ACTIVE_COMMANDS, COMMANDS, ChallengeFlow, challenge_settings, observe_face, validate_turn_method
 from utils.common.maintenance import maintenance
-from utils.challenge.buffered_challenge import BUFFERED_COMMANDS, capture_frames, analyze_frames
+from utils.challenge.buffered_session import ChallengeDisplayError, run_buffered_task
 from utils.face.face_observations import ObservationRejected
 from utils.capture.camera_manager import CameraUnavailableError
 from utils.stereo.stereo_calibration import calibration_session, write_json
@@ -139,31 +139,6 @@ class ChallengeSession:
                         self.result['command'] = flow.tasks[-1]['command']
             self.result['display_available'] = not isinstance(maintenance.display, NullDisplay)
 
-    def _read_prompt(self, flow, display, seconds):
-        """Отдельное окно ознакомления; кадры до сигнала не засчитываются."""
-        command = BUFFERED_COMMANDS[flow.command]
-        if self.cancelled.is_set():
-            raise ObservationRejected('cancelled')
-        if seconds > 0:
-            shown = int(seconds + .999)
-            display.show_state(DisplayState.CHALLENGE, command + f'\nСтарт через {shown} с')
-        else:
-            shown = None
-        started = time.monotonic()
-        while True:
-            if self.cancelled.is_set():
-                raise ObservationRejected('cancelled')
-            remaining = max(0, started + seconds - time.monotonic())
-            if remaining <= 0:
-                break
-            whole_seconds = int(remaining + .999)
-            if whole_seconds != shown:
-                display.show_state(DisplayState.CHALLENGE, command + f'\nСтарт через {whole_seconds} с')
-                shown = whole_seconds
-            self._publish(flow, 'instruction', round(remaining, 1))
-            self.cancelled.wait(min(.2, remaining))
-        flow.tasks[-1]['reading_seconds'] = time.monotonic() - started
-
     @scoped_video
     def _run(self, settings, preparation_mode=False):
         flow = ChallengeFlow(settings, preparation_mode=preparation_mode, verify_identity=False,
@@ -243,93 +218,54 @@ class ChallengeSession:
                                      + json.dumps(flow.frame_timing, ensure_ascii=False))
                     flow.feed(observation, time.monotonic())
                     if flow.stage == 'prompt':
-                        buffered = settings['processing_mode'] == 'buffered'
-                        if buffered:
-                            self._read_prompt(flow, display, settings.get('reading_seconds', 3.0))
-                        if flow.tasks:
-                            flow.tasks[-1]['prompt_started_s'] = flow.task_time(time.monotonic())
-                        if buffered:
-                            show_turn(display, flow.command, 25)
-                        else:
-                            display.show_state(DisplayState.CHALLENGE, COMMANDS[flow.command])
-                        # Старые кадры до завершения вывода команды не засчитываются
-                        flow.acknowledge_prompt(time.monotonic())
-                        last_stage = 'action'
                         if settings['processing_mode'] == 'buffered':
-                            started = flow.stage_started
+                            annotations = {} if settings.get('record_video', False) else None
 
-                            duration = settings['capture_seconds']
-                            command = flow.command
-
-                            def check_capture():
+                            def check():
                                 if self.cancelled.is_set():
                                     raise ObservationRejected('cancelled')
 
-                            def progress_callback(stage, draw, deadline):
-                                # Первый PNG — 25%; остальные меняются только на границах.
-                                shown = 25
-                                def update(fraction):
-                                    nonlocal shown
-                                    step = min(100, max(25, int(fraction * 4) * 25))
-                                    if step > shown:
-                                        draw(step)
-                                        shown = step
-                                    self._publish(flow, stage, round(max(0, deadline-time.monotonic()), 1),
-                                                  min(100, round(fraction*100)))
-                                return update
+                            def save_video(frames, started):
+                                if annotations is None:
+                                    return
+                                task = flow.tasks[-1]
+                                video_started = time.monotonic()
+                                self._publish(flow, 'saving_video')
+                                try:
+                                    folder = PROJECT_ROOT / 'data' / 'challenge_checks'
+                                    filename = f'{self.session_id}_task_{task["number"]}.avi'
+                                    task['video'] = save_diagnostic_video(
+                                        folder / filename, frames, annotations,
+                                        task.get('frame_trace', []), started,
+                                        landmark_backend=settings['landmark_backend'])
+                                except Exception as error:
+                                    task['video'] = dict(status='error', reason='video_write_failed')
+                                    log_error(f'Не удалось сохранить диагностическое видео: {type(error).__name__}: {error}')
+                                finally:
+                                    task['video']['saving_seconds'] = time.monotonic() - video_started
 
-                            flow.last_timestamp = None
-                            self._publish(flow, 'recording', duration, 0)
-                            frames = capture_frames(manager, started, duration, check_capture,
-                                max_frames=240, max_bytes=192*1024*1024,
-                                on_progress=progress_callback('recording',
-                                    lambda step: show_turn(display, command, step), started+duration))
-                            sequence = frames[-1].sequence
-                            processing_timeout = settings.get('processing_timeout', 15.0)
-                            processing_deadline = time.monotonic() + processing_timeout
-
-                            def check_processing():
-                                check_capture()
-                                if time.monotonic() >= processing_deadline:
-                                    raise ObservationRejected('processing_timeout')
-
-                            show_processing(display, 25)
-                            self._publish(flow, 'processing', processing_timeout, 0)
-                            task = flow.tasks[-1]
-                            annotations = {} if settings.get('record_video', False) else None
-                            try:
-                                analyze_frames(flow, frames, None, check_processing,
-                                    analyze_all=settings.get('analyze_all_frames', True), record_trace=True,
-                                    annotations=annotations,
-                                    on_progress=progress_callback('processing',
-                                        lambda step: show_processing(display, step), processing_deadline))
-                            finally:
-                                if annotations is not None:
-                                    video_started = time.monotonic()
-                                    self._publish(flow, 'saving_video')
-                                    try:
-                                        folder = PROJECT_ROOT / 'data' / 'challenge_checks'
-                                        filename = f'{self.session_id}_task_{task["number"]}.avi'
-                                        task['video'] = save_diagnostic_video(
-                                            folder / filename, frames, annotations,
-                                            task.get('frame_trace', []), started,
-                                            landmark_backend=settings['landmark_backend'])
-                                    except Exception as error:
-                                        task['video'] = dict(status='error', reason='video_write_failed')
-                                        log_error(f'Не удалось сохранить диагностическое видео: {type(error).__name__}: {error}')
-                                    finally:
-                                        task['video']['saving_seconds'] = time.monotonic()-video_started
-                                del frames
-                            if flow.tasks[-1]['result'] == 'PASS':
-                                show_result(display, True)
-                                self._publish(flow, 'task_passed')
-                                self.cancelled.wait(.5)
+                            sequence = run_buffered_task(
+                                flow, manager, display, check,
+                                lambda stage, remaining=None, progress=None: self._publish(
+                                    flow, stage, remaining, progress),
+                                clock=time.monotonic, wait=self.cancelled.wait,
+                                analyze_all=settings.get('analyze_all_frames', True),
+                                record_trace=True, annotations=annotations,
+                                on_analysis_finished=save_video,
+                            )
                             last_stage = None
+                        else:
+                            flow.tasks[-1]['prompt_started_s'] = flow.task_time(time.monotonic())
+                            display.show_state(DisplayState.CHALLENGE, COMMANDS[flow.command])
+                            flow.acknowledge_prompt(time.monotonic())
+                            last_stage = 'action'
                     self._publish(flow)
                 if self.cancelled.is_set():
                     flow.fail('cancelled')
         except ObservationRejected as error:
             flow.fail(str(error))
+        except ChallengeDisplayError:
+            flow.fail('display_error')
         except CameraUnavailableError:
             flow.fail('camera_unavailable')
         except ValueError as error:

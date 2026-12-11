@@ -168,7 +168,7 @@ export default {
         instruction() {
             if (this.result.stage === 'instruction') return 'Прочитайте: ' + (instructions[this.result.command] || '') + ' и обратно. Ждите сигнала';
             if (this.result.stage === 'recording') return (instructions[this.result.command] || '') + (this.result.command === 'BLINK' ? '' : ' и обратно');
-            if (this.result.stage === 'processing') return 'Обработка… Смотрите прямо';
+            if (this.result.stage === 'processing') return 'Обработка… Подождите';
             if (this.result.stage === 'saving_video') return 'Сохранение диагностического видео…';
             if (this.result.stage === 'task_passed') return 'Задание выполнено';
             if (this.result.stage === 'baseline') return 'Смотрите прямо, держите глаза открытыми';

@@ -14,7 +14,7 @@ def show_turn(display, command, percent):
 
 def show_processing(display, percent):
     display.show_challenge_image(f'processing_{percent:03d}.png',
-                                 'Обработка...\nСмотрите прямо')
+                                 'Обработка...\nПодождите')
 
 
 def show_result(display, passed):

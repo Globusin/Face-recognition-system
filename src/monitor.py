@@ -57,6 +57,9 @@ REASON_TEXT = {
     'challenge_not_passed': 'Задание\nне выполнено',
     'challenge_required': 'Нужно\nзадание',
     'timeout': 'Время\nвышло',
+    'session_timeout': 'Время сессии\nвышло',
+    'action_timeout': 'Время записи\nвышло',
+    'processing_timeout': 'Обработка\nслишком долгая',
     'face_lost': 'Лицо\nпотеряно',
     'multiple_faces': 'Несколько\nлиц',
     'track_changed': 'Другое\nлицо',
@@ -188,7 +191,7 @@ def run_monitoring(stop_event=None):
     settings = config.get('authentication', {})
     engine = AuthenticationEngine(
         lock_controller, maintenance, stop_event,
-        session_timeout=settings.get('session_timeout_seconds', 20.0),
+        session_timeout=settings.get('session_timeout_seconds', 60.0),
         cooldown_seconds=detection_interval,
         door_open_seconds=door_open_time,
         stereo_check=stereo_check,

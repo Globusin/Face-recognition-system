@@ -71,6 +71,13 @@ def challenge_settings(config):
             or not np.isfinite(duration) or not 1 <= duration <= 4
             or (settings['processing_mode'] == 'buffered' and duration >= settings['action_timeout'])):
         raise ValueError('Запись должна длиться от 1 до 4 секунд и укладываться в action_timeout')
+    settings['reading_seconds'] = config.get('reading_seconds', 3.0)
+    settings['processing_timeout'] = config.get('processing_timeout', 15.0)
+    for key, minimum, maximum in (('reading_seconds', 0, 5), ('processing_timeout', 5, 30)):
+        value = settings[key]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not np.isfinite(value) or not minimum <= value <= maximum):
+            raise ValueError(f'{key} должен быть от {minimum} до {maximum} секунд')
     return settings
 
 

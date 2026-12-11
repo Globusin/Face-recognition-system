@@ -112,12 +112,14 @@ challenge_response:
   baseline_timeout: 12.0
   action_timeout: 8.0
   processing_mode: buffered   # realtime | buffered
-  landmark_backend: dlib      # dlib | mediapipe; диагностика позволяет выбрать отдельно
-  turn_method: yaw_ratio      # yaw_ratio | mediapipe_angle (только MediaPipe)
+  landmark_backend: mediapipe      # dlib | mediapipe; диагностика позволяет выбрать отдельно
+  turn_method: mediapipe_angle      # yaw_ratio | mediapipe_angle (только MediaPipe)
   turn_angle_deg: 20.0        # экспериментальные пороги углового метода
   neutral_angle_deg: 10.0
   baseline_angle_limit_deg: 20.0
   capture_seconds: 3.0       # запись движения после вывода команды
+  reading_seconds: 3.0       # отсчёт на TFT до записи: 3, 2, 1
+  processing_timeout: 15.0  # отдельный бюджет анализа буфера после записи
   max_gap_seconds: 1.5
   closed_ratio: 0.65
   open_ratio: 0.85
@@ -188,7 +190,7 @@ logging:
 # Лимит сессии, включая распознавание и задания. При включённой политике
 # заданий baseline_timeout и action_timeout должны в него укладываться.
 authentication:
-  session_timeout_seconds: 20.0
+  session_timeout_seconds: 60.0  # общий предел: распознавание, отсчёт, запись, анализ и проверка личности
   policy_file: "data/security/authentication-policy.json"  # Переопределение из админ-панели
   capture:
     max_frame_age_seconds: 1.0  # Возраст кадра с учётом детекции на Raspberry Pi
@@ -209,7 +211,7 @@ face_detection:
 
 # Модель идентификации. Для SFace заново зарегистрировать шаблоны.
 embedding_model:
-  backend: dlib  # dlib | sface; после изменения перезапустить приложение
+  backend: sface  # dlib | sface; после изменения перезапустить приложение
   sface:
     similarity: 0.35  # экспериментальный порог cosine distance, требует калибровки
     bayesian_scoring:

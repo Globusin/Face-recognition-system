@@ -37,6 +37,9 @@ export const REASON_LABELS = {
   identity_changed: 'Перед камерой другой человек',
   identity_not_measured: 'Личность после задания не подтверждена',
   timeout: 'Время ожидания истекло',
+  session_timeout: 'Истекло общее время аутентификации',
+  action_timeout: 'Истекло время записи движения',
+  processing_timeout: 'Истекло время обработки записи',
   face_lost: 'Лицо потеряно',
   multiple_faces: 'В кадре несколько лиц',
   track_changed: 'Сменился человек в кадре',
@@ -63,6 +66,7 @@ export const COMMAND_LABELS = {
 export const CHALLENGE_STAGE_LABELS = {
   baseline: 'исходное положение',
   prompt: 'команда',
+  instruction: 'ознакомление с командой, дождитесь окончания отсчёта',
   action: 'выполнение',
   recording: 'запись движения',
   processing: 'обработка',

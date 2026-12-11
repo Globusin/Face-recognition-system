@@ -51,7 +51,13 @@ export default {
             if (this.unavailable || this.auth.state === 'ERROR') return 'Система недоступна';
             if (this.auth.registration?.active) return this.auth.registration.message;
             if (this.auth.state === 'GRANTED' && !this.auth.door_open) return 'Проверка завершена';
-            if (this.auth.state === 'CHALLENGE') return this.challengeText || 'Следуйте указаниям';
+            if (this.auth.state === 'CHALLENGE') {
+                const stage = this.auth.challenge?.stage;
+                if (stage === 'baseline') return 'Смотрите прямо';
+                if (stage === 'processing') return 'Проверяем движение';
+                if (stage === 'task_passed') return 'Задание выполнено';
+                return this.challengeText || 'Следуйте указаниям';
+            }
             return ({ IDLE: 'Готово к проходу', TRACKING: 'Смотрим на камеру', EVALUATING: 'Идёт проверка', GRANTED: 'Доступ разрешён', DENIED: 'Доступ не разрешён', COOLDOWN: 'Подождите' })[this.auth.state] || 'Ожидание';
         },
         entryHint() {
@@ -59,6 +65,16 @@ export default {
             if (this.unavailable || this.auth.state === 'ERROR') return 'Обратитесь к администратору, если связь не восстановится.';
             if (this.auth.registration?.active) return 'Регистрация пользователя';
             if (this.auth.state === 'GRANTED' && !this.auth.door_open) return 'Дождитесь следующей попытки.';
+            if (this.auth.state === 'CHALLENGE') {
+                const hints = {
+                    baseline: 'Держите глаза открытыми и смотрите прямо.',
+                    instruction: 'Дождитесь окончания отсчёта, затем выполните команду.',
+                    recording: 'Выполните действие и вернитесь в исходное положение.',
+                    processing: 'Подождите окончания обработки. Оставайтесь перед камерой.',
+                    task_passed: 'Оставайтесь перед камерой до завершения проверки.',
+                };
+                return hints[this.auth.challenge?.stage] || 'Выполните действие, затем смотрите прямо.';
+            }
             return ({ IDLE: 'Подойдите к камере и смотрите прямо.', TRACKING: 'Держите лицо в кадре.', EVALUATING: 'Не отходите от камеры.', CHALLENGE: 'Выполните действие, затем смотрите прямо.', GRANTED: 'Можно проходить.', DENIED: 'Попробуйте ещё раз после завершения попытки.', COOLDOWN: 'Система готовится к следующей попытке.' })[this.auth.state] || 'Следуйте указаниям на устройстве.';
         },
         entryColor() {

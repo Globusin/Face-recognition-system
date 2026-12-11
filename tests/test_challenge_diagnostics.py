@@ -6,6 +6,16 @@ from utils.challenge.challenge_response import ChallengeFlow, FaceObservation, c
 
 
 class DiagnosticSettingsTests(unittest.TestCase):
+    def test_monitor_buffered_timing_is_configurable_and_validated(self):
+        settings = challenge_settings({'reading_seconds': 2, 'processing_timeout': 25})
+        self.assertEqual(settings['reading_seconds'], 2)
+        self.assertEqual(settings['processing_timeout'], 25)
+        for values in ({'reading_seconds': -1}, {'reading_seconds': True},
+                       {'reading_seconds': float('nan')}, {'processing_timeout': 0},
+                       {'processing_timeout': 31}, {'processing_timeout': True}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                challenge_settings(values)
+
     def test_options_are_local(self):
         config = {'count': 3, 'processing_mode': 'realtime'}
         settings = diagnostic_settings(config, {'command': 'TURN_LEFT', 'count': 1})

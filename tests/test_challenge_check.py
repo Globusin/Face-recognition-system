@@ -79,10 +79,11 @@ def make_session(distance=0.10, session_id='session-1', deadline=100.0, user_id=
 
 
 def make_check(policy='always', display=None, clock=None):
+    clock = clock if clock is not None else FakeClock()
     return ChallengeCheck(
         flow_settings(), AccessPolicy(challenge_mode=policy, challenge_count=1),
         display if display is not None else Mock(),
-        clock=clock if clock is not None else FakeClock(),
+        clock=clock, wait=lambda seconds: setattr(clock, 'value', clock.value + seconds),
     )
 
 
@@ -140,17 +141,17 @@ class ChallengeExecutionTests(unittest.TestCase):
                     source.yaws = [.123]
                     return recorded
                 with patch('utils.challenge.challenge_response.secrets.choice', return_value='TURN_LEFT'), \
-                        patch('utils.challenge.challenge_check.capture_frames', side_effect=capture), \
+                        patch('utils.challenge.buffered_session.capture_frames', side_effect=capture), \
                         patch('utils.challenge.buffered_challenge.detect_faces', return_value=[(10,10,40,40)]), \
                         patch('utils.challenge.buffered_challenge.observe_face', side_effect=fake_observe), \
-                        patch('utils.challenge.challenge_check.time.sleep'), \
                         patch('utils.challenge.challenge_check.get_embeddings_from_frame',
                               return_value=[np.zeros(128)]) as encode:
                     result = check(make_session())
                 self.assertEqual(result.status, expected)
                 shown = [call.args[1] for call in check.display.show_state.call_args_list]
-                self.assertIn(BUFFERED_COMMANDS['TURN_LEFT'], shown)
-                self.assertIn('Обработка...\nСмотрите прямо', shown)
+                self.assertTrue(any(text.startswith(BUFFERED_COMMANDS['TURN_LEFT']) for text in shown))
+                images = [call.args[1] for call in check.display.show_challenge_image.call_args_list]
+                self.assertIn('Обработка...\nПодождите', images)
                 stages = [call.args[1]['stage'] for call in progress.call_args_list]
                 self.assertIn('recording', stages)
                 self.assertIn('processing', stages)
