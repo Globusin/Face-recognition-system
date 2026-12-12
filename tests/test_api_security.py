@@ -41,7 +41,7 @@ class ApiSecurityTests(unittest.TestCase):
             environ_overrides={'REMOTE_ADDR': '192.168.1.77'}).status_code, 200)
 
     def test_private_routes_deny_without_token_before_side_effects(self):
-        with patch('src.app.get_all_users') as users, patch('src.app.get_camera_manager') as cameras, \
+        with patch('src.app.get_users_with_embedding_models') as users, patch('src.app.get_camera_manager') as cameras, \
                 patch('src.app.create_embeddings_from_camera') as enroll, patch('src.app.delete_user_by_id') as delete:
             for method, route in (('get', '/api/get_users'), ('post', '/api/add_user'),
                                   ('delete', '/api/delete_user/1'), ('get', '/api/cameras/status'),

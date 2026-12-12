@@ -12,9 +12,13 @@ class MaintenanceMode:
         self.stereo_measuring = threading.Event()
         self.timing_measuring = threading.Event()
         self.challenge_running = threading.Event()
+        self.registration_running = threading.Event()
+        self.display_lock = threading.RLock()
         self.display = None
 
     def begin(self):
+        if self.requested.is_set():
+            raise RuntimeError('Другой режим обслуживания уже активен')
         if self.challenge_running.is_set():
             raise RuntimeError('Сначала завершите проверку заданиями')
         self.requested.set()

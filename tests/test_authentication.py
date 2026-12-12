@@ -30,6 +30,19 @@ class AuthenticationEngineTests(unittest.TestCase):
         self.engine.evaluate(session_id, lambda: result)
         return session_id
 
+    def test_monitor_without_global_deadline_can_finish_after_sixty_seconds(self):
+        self.engine = AuthenticationEngine(
+            self.lock, self.mode, self.stop, clock=lambda: self.now,
+            session_timeout=None,
+        )
+
+        def recognize():
+            self.now += 70
+            return True, 1, 0.1
+
+        self.engine.evaluate(self.engine.begin('track-1'), recognize)
+        self.lock.unlock.assert_called_once()
+
     def test_success_closes_door_and_enters_cooldown(self):
         session_id = self.evaluate()
         self.assertEqual(self.states, [State.TRACKING, State.EVALUATING, State.GRANTED])
@@ -183,6 +196,25 @@ class AuthenticationEngineTests(unittest.TestCase):
         self.assertFalse(self.engine.close())
         self.assertEqual(self.engine.state, State.ERROR)
         self.assertTrue(self.mode.door_open.is_set())
+
+    def test_failed_unlock_blocks_maintenance_until_confirmed_closed(self):
+        self.lock.unlock.return_value = False
+        self.evaluate()
+        self.assertEqual(self.engine.state, State.ERROR)
+        self.assertTrue(self.mode.door_open.is_set())
+        with self.assertRaises(RuntimeError):
+            self.mode.begin()
+        self.now += 5
+        self.engine.tick()
+        self.lock.lock.assert_called_once()
+        self.assertFalse(self.mode.door_open.is_set())
+
+    def test_unlock_exception_also_requires_confirmed_close(self):
+        self.lock.unlock.side_effect = RuntimeError('device disconnected')
+        self.evaluate()
+        self.assertTrue(self.mode.door_open.is_set())
+        self.engine.close()
+        self.assertFalse(self.mode.door_open.is_set())
 
     def test_cancel_from_other_thread_ignores_inflight_result(self):
         entered = threading.Event()

@@ -129,7 +129,12 @@ class CameraReader:
                 f"Камера {self.role} не открылась"
             )
 
-        self._apply_settings()
+        try:
+            self._apply_settings()
+        except Exception:
+            self.capture.release()
+            self.capture = None
+            raise
         self.stop_event.clear()
         self.thread = threading.Thread(
             target=self._read_loop,
@@ -168,6 +173,22 @@ class CameraReader:
         )
 
     def _read_loop(self):
+        capture = self.capture
+        try:
+            self._capture_frames()
+        except Exception as error:
+            self.error = 'Ошибка получения кадров'
+            log_error(f'{self.role}: {self.error}: {error}')
+        finally:
+            with self.condition:
+                self.frames.clear()
+                self.condition.notify_all()
+            try:
+                capture.release()
+            except Exception as error:
+                log_error(f'{self.role}: ошибка освобождения камеры: {error}')
+
+    def _capture_frames(self):
         consecutive_failures = 0
 
         while not self.stop_event.is_set():
@@ -253,6 +274,8 @@ class CameraReader:
 
     def stop(self):
         self.stop_event.set()
+        with self.condition:
+            self.condition.notify_all()
         if self.capture is not None:
             self.capture.release()
         if self.thread is not None:
@@ -309,7 +332,7 @@ class CameraManager:
         capture_factory=cv2.VideoCapture,
         use_process_lock=True,
     ):
-        self.config = config or load_config()
+        self.config = load_config() if config is None else config
         self.cameras_config = self.config.get('cameras', {})
         self.dual_mode = (
             self.cameras_config.get('enabled', False)
@@ -476,6 +499,12 @@ class CameraManager:
         for reader in self.readers.values():
             reader.stop()
         self.readers.clear()
+        # Нельзя использовать пары или половины пар от предыдущего запуска.
+        with self.pairer.condition:
+            self.pairer.primary_frames.clear()
+            self.pairer.secondary_frames.clear()
+            self.pairer.pairs.clear()
+            self.pairer.condition.notify_all()
 
     def _get_process_lock(self):
         """Не даёт двум процессам одновременно использовать камеры"""
@@ -487,9 +516,18 @@ class CameraManager:
             'lock_file', '/tmp/face_recognition_cameras.lock'
         )
 
-        # Запись в файл не нужна, он используется только как блокировка
-        # Режим чтения позволяет открыть файл после запуска через sudo
-        descriptor = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
+        # O_CREAT для чужого файла в /tmp блокируется fs.protected_regular,
+        # даже при запуске через sudo, поэтому сначала открываем без создания
+        try:
+            descriptor = os.open(lock_path, os.O_RDONLY)
+        except FileNotFoundError:
+            try:
+                descriptor = os.open(
+                    lock_path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o666,
+                )
+            except FileExistsError:
+                # Другой процесс мог создать файл между открытием и созданием
+                descriptor = os.open(lock_path, os.O_RDONLY)
         self.lock_handle = os.fdopen(descriptor, 'r', encoding='utf-8')
         try:
             # Если файл уже занят, сразу выдаём ошибку и не ждём

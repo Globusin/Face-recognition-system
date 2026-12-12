@@ -10,7 +10,7 @@ from utils.face.face_observations import ObservationRejected
 
 
 class MonitorAuthenticationTests(unittest.TestCase):
-    def run_monitor(self, recognize):
+    def run_monitor(self, recognize, policy_error=None):
         stop = threading.Event()
         mode = MaintenanceMode()
         lock = Mock()
@@ -23,9 +23,14 @@ class MonitorAuthenticationTests(unittest.TestCase):
                 patch('src.monitor.initialize_lock_controller', return_value=lock), \
                 patch('src.monitor.initialize_display', return_value=display), \
                 patch('src.monitor.maintenance', mode), \
+                patch('src.monitor.load_override', return_value={}, side_effect=policy_error), \
+                patch('src.monitor.EmbeddingWorker'), \
                 patch('src.monitor.FaceObservationSource'), \
+                patch('src.monitor.ConcurrentFaceObservationSource') as tracked, \
                 patch('src.monitor.recognize_face_from_camera', side_effect=recognition), \
                 patch('src.monitor.wait_or_stop', side_effect=lambda event, seconds: event.set()):
+            tracked.return_value.__enter__.return_value.confirm_recovery.return_value = None
+            tracked.return_value.__enter__.return_value.grant_guard.return_value.__enter__.return_value = None
             run_monitoring(stop)
         return lock, mode, display
 
@@ -40,6 +45,14 @@ class MonitorAuthenticationTests(unittest.TestCase):
             stop.set()
             return True, 4, 0.1
         lock, _, _ = self.run_monitor(recognize)
+        lock.unlock.assert_not_called()
+        lock.lock.assert_called_once()
+
+    def test_corrupt_saved_policy_prevents_unlock(self):
+        lock, _, _ = self.run_monitor(
+            lambda stop, mode: (True, 4, 0.1),
+            policy_error=ValueError('corrupt policy'),
+        )
         lock.unlock.assert_not_called()
         lock.lock.assert_called_once()
 

@@ -26,6 +26,21 @@ DEFAULTS = dict(count=3, baseline_seconds=0.6, baseline_timeout=12.0,
                 neutral_ratio=0.12, identity_distance=0.45)
 
 
+def validate_turn_method(settings):
+    method = settings['turn_method']
+    if method not in ('yaw_ratio', 'mediapipe_angle'):
+        raise ValueError('Неизвестный метод проверки поворота')
+    if method == 'mediapipe_angle' and settings['landmark_backend'] != 'mediapipe':
+        raise ValueError('Угловой метод требует MediaPipe')
+    for key in ('turn_angle_deg', 'neutral_angle_deg', 'baseline_angle_limit_deg'):
+        value = settings[key]
+        if (isinstance(value, bool) or not isinstance(value, (int,float))
+                or not np.isfinite(value) or not 0 < value < 90):
+            raise ValueError('Некорректный порог угла')
+    if not settings['neutral_angle_deg'] < settings['turn_angle_deg']:
+        raise ValueError('Порог возврата должен быть меньше порога поворота')
+
+
 def challenge_settings(config):
     settings = {key: config.get(key, value) for key, value in DEFAULTS.items()}
     if any(isinstance(value, bool) or not isinstance(value, (float, int))
@@ -39,6 +54,30 @@ def challenge_settings(config):
         raise ValueError('Неверные пороги поворота головы')
     if settings['action_timeout'] > 15 or settings['baseline_timeout'] > 15:
         raise ValueError('Ожидание одного этапа не должно превышать 15 секунд')
+    settings['landmark_backend'] = config.get('landmark_backend', 'dlib')
+    if settings['landmark_backend'] not in ('dlib', 'mediapipe'):
+        raise ValueError('Неизвестная модель ключевых точек')
+    settings['turn_method'] = config.get('turn_method', 'yaw_ratio')
+    settings['turn_angle_deg'] = config.get('turn_angle_deg', 20.)
+    settings['neutral_angle_deg'] = config.get('neutral_angle_deg', 10.)
+    settings['baseline_angle_limit_deg'] = config.get('baseline_angle_limit_deg', 20.)
+    validate_turn_method(settings)
+    settings['processing_mode'] = config.get('processing_mode', 'realtime')
+    settings['capture_seconds'] = config.get('capture_seconds', 3.0)
+    if settings['processing_mode'] not in ('realtime', 'buffered'):
+        raise ValueError('Неизвестный режим обработки заданий')
+    duration = settings['capture_seconds']
+    if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+            or not np.isfinite(duration) or not 1 <= duration <= 4
+            or (settings['processing_mode'] == 'buffered' and duration >= settings['action_timeout'])):
+        raise ValueError('Запись должна длиться от 1 до 4 секунд и укладываться в action_timeout')
+    settings['reading_seconds'] = config.get('reading_seconds', 3.0)
+    settings['processing_timeout'] = config.get('processing_timeout', 15.0)
+    for key, minimum, maximum in (('reading_seconds', 0, 5), ('processing_timeout', 5, 30)):
+        value = settings[key]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not np.isfinite(value) or not minimum <= value <= maximum):
+            raise ValueError(f'{key} должен быть от {minimum} до {maximum} секунд')
     return settings
 
 
@@ -50,6 +89,8 @@ class FaceObservation:
     yaw: float
     embedding: np.ndarray | None = field(default=None, repr=False)
     head_pose: dict | None = None
+    landmarks: tuple | None = field(default=None, repr=False)
+    mesh_pose: dict | None = None
 
 
 def eye_aspect_ratio(points):
@@ -86,7 +127,31 @@ def known_face_location(face_box, scale, image_shape):
     return top, right, bottom, left
 
 
-def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None):
+def diagnostic_landmarks(face, scale=1.0):
+    """68 точек dlib в координатах входного кадра; общие точки губ не дублируются."""
+    points = []
+    for key in ('chin', 'left_eyebrow', 'right_eyebrow', 'nose_bridge',
+                'nose_tip', 'left_eye', 'right_eye'):
+        points.extend(face[key])
+    top, bottom = face['top_lip'], face['bottom_lip']
+    points.extend(top[:7])
+    points.extend(bottom[1:6])
+    points.extend(reversed(top[7:12]))
+    points.extend(reversed(bottom[8:11]))
+    if len(points) != 68:
+        raise ValueError('landmarks_not_detected')
+    return tuple((round(x/scale), round(y/scale)) for x, y in points)
+
+
+def observe_face(image, timestamp, durations=None, *, verify_identity=True, face_box=None,
+                 include_landmarks=False, landmark_backend='dlib', include_solvepnp=True):
+    if landmark_backend == 'mediapipe':
+        from utils.challenge.mediapipe_landmarks import observe_mesh
+        return observe_mesh(image, timestamp, durations, verify_identity=verify_identity,
+                            face_box=face_box, include_landmarks=include_landmarks,
+                            include_solvepnp=include_solvepnp)
+    if landmark_backend != 'dlib':
+        raise ValueError('Неизвестная модель ключевых точек')
     import face_recognition
 
     # Небольшой кадр снижает нагрузку на Pi, координаты дальше не сохраняются
@@ -149,13 +214,18 @@ def observe_face(image, timestamp, durations=None, *, verify_identity=True, face
     with record_duration(durations, 'head_pose'):
         pose = estimate_head_pose(face, rgb.shape[1::-1])
 
-    return FaceObservation(timestamp, left_ratio, right_ratio, yaw, embedding, pose)
+    points = diagnostic_landmarks(face, scale) if include_landmarks else None
+    return FaceObservation(timestamp, left_ratio, right_ratio, yaw, embedding, pose, points)
 
 
 class ChallengeFlow:
     """Конечный автомат не зависит от камеры, TFT и HTTP"""
 
-    def __init__(self, settings, now=None, *, preparation_mode=False, verify_identity=True):
+    def __init__(self, settings, now=None, *, preparation_mode=False, verify_identity=True,
+                 diagnostic_command='random'):
+        if diagnostic_command not in ('random', *ACTIVE_COMMANDS) or (verify_identity and diagnostic_command != 'random'):
+            raise ValueError('Фиксированная команда доступна только в диагностике')
+        self.diagnostic_command = diagnostic_command
         self.settings = settings
         self.started = time.monotonic() if now is None else now
         self.stage_started = self.started
@@ -167,6 +237,9 @@ class ChallengeFlow:
         self.last_timestamp = None
         self.neutral_samples = []
         self.baseline = None
+        self.baseline_angle = None
+        self.baseline_roi = None
+        self.mesh_pose = None
         self.action_started = None
         self.preparation_mode = preparation_mode
         self.verify_identity = verify_identity
@@ -175,6 +248,43 @@ class ChallengeFlow:
         self.observation_status = 'waiting_for_face'
         self.head_pose = None
         self.tasks = []
+
+    @property
+    def angular(self):
+        return self.settings.get('turn_method', 'yaw_ratio') == 'mediapipe_angle'
+
+    def motion_value(self, observation):
+        if not self.angular:
+            return float(observation.yaw)
+        pose = observation.mesh_pose or {}
+        value = pose.get('yaw_deg')
+        if pose.get('status') != 'estimated' or not isinstance(value, (int,float)) or not np.isfinite(value):
+            raise ValueError('pose_not_measurable')
+        return float(value)
+
+    @staticmethod
+    def pose_roi(observation):
+        pose = observation.mesh_pose or {}
+        return (tuple(pose.get('roi_xyxy', ())), tuple(pose.get('image_size', ())))
+
+    def motion_metrics(self, observation, command):
+        value = self.motion_value(observation)
+        if self.angular and self.pose_roi(observation) != self.baseline_roi:
+            raise ValueError('pose_roi_changed')
+        delta = value - (self.baseline_angle if self.angular else float(self.baseline[2]))
+        eyes_open = bool(np.all(np.array([observation.left_eye, observation.right_eye])
+                                / self.baseline[:2] >= self.settings['open_ratio']))
+        turn = self.settings['turn_angle_deg'] if self.angular else self.settings['turn_ratio']
+        neutral_limit = self.settings['neutral_angle_deg'] if self.angular else self.settings['neutral_ratio']
+        direction = 1 if command == 'TURN_LEFT' else -1
+        if command == 'BLINK':
+            active = bool(np.all(np.array([observation.left_eye, observation.right_eye])
+                                 / self.baseline[:2] < self.settings['closed_ratio']))
+            neutral = abs(delta) < neutral_limit and eyes_open
+        else:
+            active = direction * delta > turn
+            neutral = abs(delta) < neutral_limit
+        return value, delta, eyes_open, active, neutral
 
     def task_time(self, timestamp):
         """Времена в отчёте относительно начала сессии, в секундах"""
@@ -210,6 +320,7 @@ class ChallengeFlow:
         """Пропуск не завершает проверку и не продлевает время задания"""
         self.observation_status = reason
         self.head_pose = None
+        self.mesh_pose = None
         if self.tasks and self.tasks[-1]['result'] is None:
             task = self.tasks[-1]
             task['missing_observations'][reason] = task['missing_observations'].get(reason, 0) + 1
@@ -273,6 +384,7 @@ class ChallengeFlow:
             return
         self.last_timestamp = observation.timestamp
         self.head_pose = observation.head_pose
+        self.mesh_pose = observation.mesh_pose
         self.record_task_observation(observation)
         if self.verify_identity:
             if self.anchor is None:
@@ -283,14 +395,19 @@ class ChallengeFlow:
 
         if self.stage == 'baseline':
             self.observation_status = 'face_found'
-            eyes_open = 0.18 <= observation.left_eye <= 0.45 and 0.18 <= observation.right_eye <= 0.45
-            head_straight = abs(observation.yaw) < self.settings['neutral_ratio']
-            neutral = eyes_open and head_straight
+            try:
+                motion = self.motion_value(observation)
+            except ValueError as error:
+                self.missing_observation(str(error))
+                return
+            limit = self.settings['baseline_angle_limit_deg'] if self.angular else self.settings['neutral_ratio']
+            if self.angular and self.neutral_samples and self.pose_roi(observation) != self.pose_roi(self.neutral_samples[-1]):
+                self.neutral_samples.clear()
+            neutral = abs(motion) < limit
             self.diagnostics = dict(left_ear=float(observation.left_eye), right_ear=float(observation.right_eye),
-                                    yaw=float(observation.yaw), ear_min=0.18, ear_max=0.45,
-                                    yaw_limit=self.settings['neutral_ratio'],
-                                    reason='eyes_not_open' if not eyes_open else
-                                    'head_not_straight' if not head_straight else 'collecting')
+                                    yaw=motion,
+                                    yaw_limit=limit, motion_unit='deg' if self.angular else 'ratio',
+                                    reason='collecting' if neutral else 'head_not_straight')
             if not neutral:
                 self.neutral_samples.clear()
                 return
@@ -302,8 +419,16 @@ class ChallengeFlow:
                     observation.timestamp - self.neutral_samples[0].timestamp >= self.settings['baseline_seconds']):
                 self.baseline = np.median([[item.left_eye, item.right_eye, item.yaw]
                                            for item in self.neutral_samples], axis=0)
+                # Углы сохраняются и в режиме yaw_ratio для сравнения на тех же кадрах.
+                roi = self.pose_roi(observation)
+                angles = [(item.mesh_pose or {}).get('yaw_deg') for item in self.neutral_samples
+                          if self.pose_roi(item) == roi and (item.mesh_pose or {}).get('status') == 'estimated']
+                angles = [angle for angle in angles if isinstance(angle, (int,float)) and np.isfinite(angle)]
+                self.baseline_angle = float(np.median(angles)) if len(angles) == len(self.neutral_samples) else None
+                self.baseline_roi = roi if self.baseline_angle is not None else None
                 # Команда выбирается лишь после нейтрального положения
-                self.command = secrets.choice(ACTIVE_COMMANDS)
+                self.command = (secrets.choice(ACTIVE_COMMANDS) if self.diagnostic_command == 'random'
+                                else self.diagnostic_command)
                 # Создаём запись задания, измерения заполнятся во время выполнения
                 task = dict(
                     number=self.completed + 1,
@@ -318,6 +443,11 @@ class ChallengeFlow:
 
                     baseline_yaw_ratio=float(self.baseline[2]),
                     baseline_pose=observation.head_pose,
+                    baseline_mesh_pose=observation.mesh_pose,
+                    baseline_yaw_deg=self.baseline_angle,
+                    turn_method=self.settings.get('turn_method', 'yaw_ratio'),
+                    turn_threshold=self.settings['turn_angle_deg'] if self.angular else self.settings['turn_ratio'],
+                    neutral_threshold=self.settings['neutral_angle_deg'] if self.angular else self.settings['neutral_ratio'],
 
                     first_action_s=None,
                     confirmed_s=None,
@@ -347,16 +477,11 @@ class ChallengeFlow:
         # Вызов acknowledge_prompt следует только после вывода команды на дисплей
         if self.stage == 'prompt' or observation.timestamp <= self.stage_started:
             return
-        eye_ratios = np.array([observation.left_eye, observation.right_eye]) / self.baseline[:2]
-        yaw_delta = observation.yaw - self.baseline[2]
-        eyes_open = bool(np.all(eye_ratios >= self.settings['open_ratio']))
-        neutral = abs(yaw_delta) < self.settings['neutral_ratio'] and eyes_open
-        if self.command == 'BLINK':
-            active = bool(np.all(eye_ratios < self.settings['closed_ratio']))
-        else:
-            # Для незеркального изображения вправо по кадру - влево для участника
-            direction = 1 if self.command == 'TURN_LEFT' else -1
-            active = direction * yaw_delta > self.settings['turn_ratio'] and eyes_open
+        try:
+            _, _, _, active, neutral = self.motion_metrics(observation, self.command)
+        except ValueError as error:
+            self.fail(str(error), now)
+            return
 
         if self.stage == 'action':
             self.observation_status = 'action_detected' if active else 'waiting_for_action'
@@ -415,7 +540,8 @@ class ChallengeFlow:
                     preparation_mode=self.preparation_mode, diagnostics=dict(self.diagnostics),
                     frame_timing=dict(self.frame_timing),
                     observation_status=self.observation_status,
-                    head_pose=deepcopy(self.head_pose), tasks=deepcopy(self.tasks),
+                    head_pose=deepcopy(self.head_pose), mesh_pose=deepcopy(self.mesh_pose),
+                    turn_method=self.settings.get('turn_method', 'yaw_ratio'), tasks=deepcopy(self.tasks),
                     identity_continuity_checked=self.verify_identity,
                     elapsed_seconds=round(now - self.started, 2),
                     result='PASS' if self.stage == 'passed' else 'FAIL' if self.stage == 'failed' else None,

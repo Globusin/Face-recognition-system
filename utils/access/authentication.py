@@ -78,13 +78,15 @@ class AuthenticationEngine:
                  policy=None,
                  on_state: Optional[Callable] = None,
                  on_finish: Optional[Callable] = None):
-        for value in (session_timeout, cooldown_seconds, door_open_seconds):
+        for value in (cooldown_seconds, door_open_seconds):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('Интервалы аутентификации должны быть положительными')
         self.lock_controller = lock_controller
         self.maintenance = maintenance
         self.stop_event = stop_event
-        self.session_timeout = session_timeout
+        if session_timeout is not None and (not math.isfinite(session_timeout) or session_timeout <= 0):
+            raise ValueError('Лимит сессии должен быть положительным')
+        self.session_timeout = math.inf if session_timeout is None else session_timeout
         self.cooldown_seconds = cooldown_seconds
         self.door_open_seconds = door_open_seconds
         self.clock = clock
@@ -241,9 +243,18 @@ class AuthenticationEngine:
                     if not isinstance(result, CheckResult):
                         raise ValueError('Некорректный результат проверки')
                     self.session.checks[name] = result
-                    if result.status != CheckStatus.PASS:
-                        self.cancel(result.reason or f'{name}_not_passed')
-                        return
+                    if result.status == CheckStatus.PASS:
+                        continue
+                    # Только явно необязательная стереопроверка может
+                    # завершиться SKIPPED. Это не PASS: результат остаётся
+                    # в checks, а Challenge и итоговая политика проверяются далее.
+                    if (name == 'stereo'
+                            and result.status == CheckStatus.SKIPPED
+                            and getattr(self.policy, 'stereo_mode', None) == 'advisory'
+                            and (self.session.diagnostics.get('stereo') or {}).get('decision') != 'SPOOF'):
+                        continue
+                    self.cancel(result.reason or f'{name}_not_passed')
+                    return
             # Повторная проверка личности после пропуска Haar может быть долгой.
             # Выполняем её до взятия блокировок автомата и замка.
             if pre_grant is not None:
@@ -270,10 +281,10 @@ class AuthenticationEngine:
                     self.session.unlock_attempted = True
                     # Даже неудачный unlock может частично сработать на оборудовании
                     self._door_deadline = self.clock() + self.door_open_seconds
+                    self.maintenance.door_open.set()
                     if not self.lock_controller.unlock():
                         self.fail('unlock_failed')
                         return
-                    self.maintenance.door_open.set()
                     if not self._active(session_id):
                         self._close_door()
                         return

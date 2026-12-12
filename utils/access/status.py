@@ -51,7 +51,7 @@ class AuthenticationService:
             progress = self._challenge_progress
             progress_session = self._challenge_session
         if engine is None:
-            return {'state': 'IDLE', 'session': None, 'door_open': False}
+            return {'state': 'ERROR', 'session': None, 'door_open': False}
         raw = engine.snapshot()
         session = raw.get('session') or {}
         if progress_session != session.get('session_id'):
@@ -76,6 +76,7 @@ class AuthenticationService:
         now = self.clock()
         started = session.get('started_at')
         updated = session.get('updated_at')
+        finished = session.get('finished_at')
         return {
             'state': state,
             'door_open': bool(raw.get('door_open')),
@@ -95,7 +96,8 @@ class AuthenticationService:
             },
             'challenge': raw.get('challenge'),
             'elapsed_seconds': (
-                round(now - started, 2) if started is not None else None
+                round(max(0.0, (finished if finished is not None else now) - started), 2)
+                if started is not None else None
             ),
             'updated_seconds_ago': (
                 round(now - updated, 2) if updated is not None else None

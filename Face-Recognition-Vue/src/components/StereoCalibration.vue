@@ -246,6 +246,42 @@
                                 <span class="text-body-2">{{ metric.label }}</span><strong>{{ metric.value }}</strong>
                             </div>
                         </div>
+                        <template v-if="geometry && geometryReport">
+                            <v-alert type="info" variant="tonal">
+                                Знак ошибки: y основной камеры минус y дополнительной.
+                                Остаток относительно медианы — только диагностическая величина.
+                                Проверка качества использует исходный максимум ошибки.
+                            </v-alert>
+                            <div v-if="geometryReport.preview_error" class="text-body-2">{{ geometryReport.preview_error }}</div>
+                            <div v-if="geometryReport.previews?.primary && geometryReport.previews?.secondary">
+                                <strong>Ректифицированная пара</strong>
+                                <p class="text-body-2">Зелёные горизонтали одинаковы на обоих кадрах и проходят через центральный столбец углов основной камеры.</p>
+                                <div class="calibration-images">
+                                    <div v-for="role in roles" :key="role">
+                                        <span>{{ role === 'primary' ? 'Основная камера' : 'Дополнительная камера' }}</span>
+                                        <div class="calibration-image">
+                                            <img :src="geometryReport.previews[role]" :alt="'Ректификация: ' + role">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <template v-if="geometry.signed_vertical_errors_px?.length === 49">
+                                <strong>Знаковые ошибки углов · px</strong>
+                                <div class="board-error-grid">
+                                    <div v-for="(value, index) in geometry.signed_vertical_errors_px" :key="index"
+                                        :style="boardErrorStyle(value, geometry.vertical_max_px)"
+                                        :title="'Угол ' + (index + 1) + ': ' + Number(value).toFixed(4) + ' px'">
+                                        <small>{{ index + 1 }}</small>
+                                        <strong>{{ Number(value).toFixed(2) }}</strong>
+                                    </div>
+                                </div>
+                                <p class="text-body-2">Синий — отрицательная ошибка, оранжевый — положительная. Насыщенность пропорциональна модулю относительно максимума в паре.</p>
+                            </template>
+                            <div class="d-flex flex-wrap ga-2">
+                                <v-btn variant="outlined" prepend-icon="mdi-download" @click="exportBoardGeometry('json')">JSON</v-btn>
+                                <v-btn variant="outlined" prepend-icon="mdi-download" @click="exportBoardGeometry('csv')">CSV углов</v-btn>
+                            </div>
+                        </template>
                         <v-divider />
                         <v-checkbox v-model="reviewConfirmed" hide-details :disabled="busy"
                             label="Независимые пары сняты в разных положениях, размер клетки и выравнивание проверены" />
@@ -279,9 +315,12 @@
                                     label="Углы доски на двух кадрах соответствуют друг другу" />
                                 <v-checkbox v-model="stationaryConfirmed" hide-details :disabled="busy"
                                     label="Доска неподвижно закреплена на время серии" />
+                                <v-select v-model="boardPosition" :items="boardPositions" label="Положение доски"
+                                    hide-details :disabled="busy" />
+                                <p class="text-body-2">Серия из 10 пар в одном неподвижном положении. Для сравнения переместите доску, закрепите её и снимите новую исходную пару.</p>
                                 <v-btn class="quality-button" prepend-icon="mdi-chart-timeline-variant" :loading="measuringQuality"
                                     :disabled="busy || !pairReady || !orientationConfirmed || !mountingConfirmed || !stationaryConfirmed || !calibrationId"
-                                    @click="measureQuality">Измерить плоскостность и шум глубины</v-btn>
+                                    @click="measureQuality">Измерить плоскостность, шум и вертикальные ошибки</v-btn>
                                 <template v-if="quality">
                                     <v-chip variant="outlined">{{ quality.frames }} пар · {{ quality.elapsed_seconds.toFixed(1) }} с</v-chip>
                                     <div class="calibration-metrics">
@@ -289,7 +328,30 @@
                                             <span class="text-body-2">{{ metric.label }}</span><strong>{{ metric.value }} мм</strong>
                                         </div>
                                     </div>
+                                    <div class="calibration-metrics">
+                                        <div v-for="metric in qualityVerticalMetrics" :key="metric.label">
+                                            <span class="text-body-2">{{ metric.label }}</span><br><strong>{{ metric.value }} px</strong>
+                                        </div>
+                                    </div>
                                     <span class="text-body-2">Отчёт: {{ qualityReportId }}</span>
+                                </template>
+                                <template v-if="boardSeries.length">
+                                    <strong>Сравнение положений доски</strong>
+                                    <div style="overflow-x: auto">
+                                        <v-table density="compact">
+                                            <thead><tr><th>Положение</th><th>Пар</th><th>Средняя |e|, px</th><th>Макс., px</th><th>Медиана e, px</th><th>RMS остатка, px</th></tr></thead>
+                                            <tbody><tr v-for="entry in boardSeries" :key="entry.report_id">
+                                                <td>{{ boardPositions.find(p => p.value === entry.report.position)?.title || entry.report.position }}</td>
+                                                <td>{{ entry.quality.frames }}</td>
+                                                <td>{{ entry.quality.vertical_mean_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_max_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_signed_median_px.toFixed(2) }}</td>
+                                                <td>{{ entry.quality.vertical_residual_rms_px.toFixed(2) }}</td>
+                                            </tr></tbody>
+                                        </v-table>
+                                    </div>
+                                    <v-btn variant="outlined" prepend-icon="mdi-download" @click="exportBoardSeries">Скачать серии JSON</v-btn>
+                                    <p class="text-body-2">Серии не заменяют три независимые проверки для подтверждения. Скачайте отчёт до перезагрузки страницы.</p>
                                 </template>
                             </div>
                         </v-expansion-panel-text>
@@ -377,7 +439,7 @@
                                         {{ faceResult.status === 'measured' ? 'Измерено · Живость не оценивалась' :
                                             `Невозможно измерить: ${faceResult.reason}` }}
                                     </v-alert>
-                                    <div v-if="faceResult.diagnostics" class="calibration-metrics">
+                                    <div v-if="Number.isFinite(faceResult.diagnostics?.vertical_max_px)" class="calibration-metrics">
                                         <div class="d-flex flex-column ga-1">
                                             <span>Наибольшее расхождение после выравнивания</span>
                                             <strong>{{ faceResult.diagnostics.vertical_max_px.toFixed(2) }} px
@@ -409,6 +471,11 @@
                                             <span>{{ metric.label }}</span><strong>{{ metric.value }}</strong>
                                         </div>
                                     </div>
+                                    <FaceGeometryDiagnostics v-if="faceResult.diagnostics?.signed_disparity_px"
+                                        :key="faceResult.report_id" :diagnostics="faceResult.diagnostics" />
+                                    <v-btn variant="outlined" prepend-icon="mdi-download" @click="downloadFaceReport">
+                                        Скачать измерение JSON
+                                    </v-btn>
                                     <template v-if="faceResult.dense_depth && faceResult.dense_depth.status !== 'not_requested'">
                                         <h4 class="text-subtitle-1">StereoSGBM · внутренняя область лица</h4>
                                         <v-alert v-if="faceResult.dense_depth.status !== 'measured'" type="warning" variant="tonal">
@@ -466,13 +533,19 @@
 </template>
 
 <script>
+import FaceGeometryDiagnostics from './FaceGeometryDiagnostics.vue';
+
 export default {
+    components: { FaceGeometryDiagnostics },
     name: 'StereoCalibration',
     data() {
         return {
             token: '', authorized: false, busy: false, calculating: false, error: '',
             verificationMode: false, showExtraPairs: false,
             stationaryConfirmed: false, measuringQuality: false, quality: null, qualityReportId: '',
+            boardPosition: 'center', boardSeries: [],
+            boardPositions: [{ title: 'Центр', value: 'center' }, { title: 'Слева', value: 'left' },
+                { title: 'Справа', value: 'right' }, { title: 'Сверху', value: 'top' }, { title: 'Снизу', value: 'bottom' }],
             reviewConfirmed: false, independentChecks: [],
             motionConfirmed: false, timingConfirmed: false, checkTiming: false, measuringTiming: false, timingResult: null,
             faceConsent: false, measuringFace: false, faceResult: null, faceDistance: 60,
@@ -485,7 +558,7 @@ export default {
             lightingOptions: [{ title: 'Дневное', value: 'daylight' },
                 { title: 'Искусственное', value: 'artificial' }, { title: 'Смешанное', value: 'mixed' }],
             mountingConfirmed: false, orientationConfirmed: false, validation: false,
-            rotation: 0, observation: null, review: null, geometry: null, calibrationId: '', squareMm: 45, roles: ['primary', 'secondary'],
+            rotation: 0, observation: null, review: null, geometry: null, geometryReport: null, calibrationId: '', squareMm: 45, roles: ['primary', 'secondary'],
             rotations: [0, 1, 2, 3].map(value => ({ value, title: `${value * 90}°` })),
             state: { active: false, session_id: null, training_pairs: 0, validation_pairs: 0, result: null }
         };
@@ -500,6 +573,9 @@ export default {
             if (this.verificationMode) this.rememberVerification();
             this.clearFaceResult();
             this.independentChecks = [];
+            this.geometry = null;
+            this.geometryReport = null;
+            this.boardSeries = [];
             this.reviewConfirmed = false;
             this.timingResult = null;
             this.timingConfirmed = false;
@@ -578,9 +654,26 @@ export default {
                 ['Средняя относительная ошибка', 'mean_error_percent', '%'],
                 ['Среднее отклонение от плоскости', 'plane_mean_mm', 'мм'],
                 ['RMS отклонения от плоскости', 'plane_rms_mm', 'мм'],
-                ['Максимальное отклонение от плоскости', 'plane_max_mm', 'мм']]
+                ['Максимальное отклонение от плоскости', 'plane_max_mm', 'мм'],
+                ['Средняя абсолютная ошибка по вертикали', 'vertical_mean_px', 'px'],
+                ['Максимальная ошибка по вертикали', 'vertical_max_px', 'px'],
+                ['Среднее знаковое смещение', 'vertical_signed_mean_px', 'px'],
+                ['Медианное знаковое смещение', 'vertical_signed_median_px', 'px'],
+                ['RMS ошибки по вертикали', 'vertical_rms_px', 'px'],
+                ['RMS остатка относительно медианы', 'vertical_residual_rms_px', 'px']]
                 .filter(([, key]) => this.geometry[key] != null)
                 .map(([label, key, unit]) => ({ label, value: `${Number(this.geometry[key]).toFixed(2)} ${unit}` }));
+        },
+        qualityVerticalMetrics() {
+            if (!this.quality) return [];
+            return [['Средняя абсолютная ошибка', 'vertical_mean_px'],
+                ['Максимальная ошибка', 'vertical_max_px'],
+                ['Среднее знаковое смещение', 'vertical_signed_mean_px'],
+                ['Медианное знаковое смещение', 'vertical_signed_median_px'],
+                ['СКО смещения между парами', 'vertical_bias_std_px'],
+                ['RMS остатка', 'vertical_residual_rms_px']]
+                .filter(([, key]) => this.quality[key] != null)
+                .map(([label, key]) => ({ label, value: Number(this.quality[key]).toFixed(3) }));
         },
         qualityMetrics() {
             if (!this.quality) return [];
@@ -669,6 +762,7 @@ export default {
                     this.faceAttemptReports.push({ report_id: data.report_id, status: data.status,
                         reason: data.reason, delta_ms: data.delta_ms,
                         sparse_geometry: data.sparse_geometry,
+                        diagnostics: data.diagnostics,
                         dense_depth: data.dense_depth });
                     if (data.status === 'measured') {
                         if (!this.denseDepth) break;
@@ -693,6 +787,12 @@ export default {
                 this.faceController = null;
             }
         },
+        downloadFaceReport() {
+            if (!this.faceResult) return;
+            const { previews, ...report } = this.faceResult;
+            this.downloadBoardReport(JSON.stringify(report, null, 2),
+                `face_geometry_${report.report_id}.json`, 'application/json');
+        },
         downloadFaceSeries() {
             const report = { version: 1, series_id: this.faceSeriesId, diagnostic_only: true,
                 decision: 'not_evaluated', timing_verified: false, stationarity_verified: false,
@@ -711,18 +811,59 @@ export default {
             const data = await this.request('quality', { session_id: this.state.session_id,
                 observation_id: this.observation?.observation_id, calibration_id: this.calibrationId,
                 orientation_confirmed: this.orientationConfirmed, mounting_confirmed: this.mountingConfirmed,
-                stationary: this.stationaryConfirmed });
+                stationary: this.stationaryConfirmed, position: this.boardPosition });
             this.clearObservation();
-            if (data) { this.quality = data.quality; this.qualityReportId = data.report_id; }
+            if (data) {
+                this.quality = data.quality; this.qualityReportId = data.report_id;
+                if (data.report) this.boardSeries.push(data);
+            }
             this.measuringQuality = false;
+        },
+        exportBoardSeries() {
+            this.downloadBoardReport(JSON.stringify(this.boardSeries, null, 2),
+                'board_series_' + this.calibrationId + '.json', 'application/json');
+        },
+        boardErrorStyle(value, maximum) {
+            const strength = maximum > 0 ? Math.min(1, Math.abs(value) / maximum) : 0;
+            return { backgroundColor: value < 0 ? '#2563eb' : '#c2410c',
+                color: '#fff', opacity: 0.4 + 0.6 * strength };
+        },
+        downloadBoardReport(content, filename, type) {
+            const url = URL.createObjectURL(new Blob([content], { type }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            link.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        },
+        exportBoardGeometry(format) {
+            const g = this.geometry;
+            const report = this.geometryReport;
+            if (!g || !report) return;
+            const name = 'board_geometry_' + report.observation_id;
+            if (format === 'json') {
+                const { previews, ...data } = report;
+                this.downloadBoardReport(JSON.stringify(data, null, 2), name + '.json', 'application/json');
+                return;
+            }
+            if (!g.signed_vertical_errors_px) return;
+            const rows = ['corner,row,column,x_primary,y_primary,x_secondary,y_secondary,signed_error_px,absolute_error_px,residual_px'];
+            g.signed_vertical_errors_px.forEach((value, i) => {
+                rows.push([i + 1, Math.floor(i / 7) + 1, i % 7 + 1,
+                    ...g.rectified_points.primary[i], ...g.rectified_points.secondary[i],
+                    value, Math.abs(value), g.vertical_residuals_px[i]].join(','));
+            });
+            this.downloadBoardReport(rows.join('\n'), name + '.csv', 'text/csv;charset=utf-8');
         },
         async verifyPair() {
             this.geometry = null;
+            this.geometryReport = null;
             const data = await this.request('verify', { session_id: this.state.session_id,
                 observation_id: this.observation?.observation_id, calibration_id: this.calibrationId,
                 orientation_confirmed: this.orientationConfirmed, mounting_confirmed: this.mountingConfirmed });
             if (data) {
                 this.geometry = data.geometry;
+                this.geometryReport = data;
                 if (data.independent_check_id && !this.independentChecks.includes(data.independent_check_id)) {
                     this.independentChecks.push(data.independent_check_id);
                 }
@@ -782,6 +923,7 @@ export default {
             this.observation = null;
             this.orientationConfirmed = false;
             this.geometry = null;
+            this.geometryReport = null;
         },
         async request(action, body) {
             if (this.busy) return null;
@@ -840,6 +982,7 @@ export default {
             }
         },
         async start(verification = false) {
+            this.boardSeries = [];
             const target = this.calibrationId;
             const data = await this.request('start', { mounting_confirmed: this.mountingConfirmed, square_mm: this.squareMm });
             if (data) {
@@ -920,6 +1063,8 @@ export default {
 .calibration-images { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .calibration-image { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16 / 9; background: #202020; overflow: hidden; }
 .calibration-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.board-error-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; max-width: 560px; }
+.board-error-grid > div { display: flex; flex-direction: column; align-items: center; padding: 5px 0; border-radius: 3px; font-size: clamp(9px, 2vw, 13px); font-variant-numeric: tabular-nums; }
 .calibration-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; overflow-wrap: anywhere; }
 @media (max-width: 700px) {
     .calibration-images, .calibration-metrics { grid-template-columns: 1fr; }

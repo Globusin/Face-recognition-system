@@ -2,6 +2,8 @@ import face_recognition
 import math
 import cv2
 import time
+import threading
+from utils.face.sface_encoder import SFaceEncoder, embedding_backend
 
 from utils.capture.video_capture import capture_face_frames, detect_faces
 from utils.storage.db_connect import *
@@ -11,8 +13,46 @@ from utils.common.logger import log_debug, log_error, log_info, log_warning
 from utils.common.timing import measure_time
 
 config = load_config()
+_sface = None
+_sface_lock = threading.Lock()
+
+
+def active_embedding_backend():
+    return embedding_backend(config)
+
+
+def get_sface_encoder():
+    global _sface
+    with _sface_lock:
+        if _sface is None:
+            _sface = SFaceEncoder(config.get('face_detection', {}).get('yunet', {}))
+        return _sface
+
+
+def preload_embedding_model():
+    if active_embedding_backend() == 'sface':
+        get_sface_encoder().preload()
+
+
+def similarity_threshold():
+    if active_embedding_backend() == 'sface':
+        threshold = float(config.get('embedding_model', {}).get('sface', {}).get('similarity', .35))
+        if not math.isfinite(threshold) or not 0 < threshold < 1:
+            raise ValueError('Некорректный порог SFace')
+        return threshold
+    return config.get('similarity', .15)
+
+
+def nearest_for_active_model(embedding):
+    if active_embedding_backend() == 'sface':
+        return find_nearest_sface_user(embedding)
+    return find_nearest_user(embedding)
+
 
 def get_embeddings_from_image(image_path: str):
+    if active_embedding_backend() == 'sface':
+        frame = cv2.imread(str(image_path))
+        return get_embeddings_from_frame(frame) if frame is not None else None
     # Загружаем изображение
     with measure_time("JPEG: чтение и декодирование"):
         image = face_recognition.load_image_file(image_path)
@@ -22,6 +62,8 @@ def get_embeddings_from_image(image_path: str):
 def get_embeddings_from_frame(frame, face_box=None):
     """Получает эмбеддинги из BGR-кадра камеры без сохранения на диск"""
     settings = config.get('recognition_optimization', {})
+    if active_embedding_backend() == 'sface' and not settings.get('roi_enabled', True):
+        return get_sface_encoder().encode(frame, face_box)
     if settings.get('roi_enabled', True):
         try:
             if face_box is None:
@@ -34,12 +76,7 @@ def get_embeddings_from_frame(frame, face_box=None):
                 rgb_roi, location = prepare_face_roi(
                     frame, face_box, settings.get('roi_padding', 0.30),
                 )
-            with measure_time("Формирование эмбеддингов"):
-                embeddings = face_recognition.face_encodings(
-                    rgb_roi, known_face_locations=[location],
-                    num_jitters=1, model='small',
-                )
-            return embeddings if len(embeddings) else None
+            return encode_prepared_roi(rgb_roi, location)
         except (ValueError, TypeError, OverflowError, RuntimeError, cv2.error) as error:
             log_warning(f"Ошибка обработки ROI, кадр отклонён: {error}")
             return None
@@ -47,6 +84,20 @@ def get_embeddings_from_frame(frame, face_box=None):
     with measure_time("Преобразование BGR в RGB"):
         image = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     return _get_embeddings_from_rgb(image)
+
+
+def encode_prepared_roi(rgb_roi, location):
+    """Тот же dlib-экстрактор для локального вызова и рабочего процесса."""
+    if active_embedding_backend() == 'sface':
+        top, right, bottom, left = location
+        frame = cv2.cvtColor(rgb_roi, cv2.COLOR_RGB2BGR)
+        return get_sface_encoder().encode(frame, (left, top, right-left, bottom-top))
+    with measure_time("Формирование эмбеддингов"):
+        embeddings = face_recognition.face_encodings(
+            rgb_roi, known_face_locations=[location],
+            num_jitters=1, model='small',
+        )
+    return embeddings if len(embeddings) else None
 
 
 def prepare_face_roi(frame, face_box, padding):
@@ -86,17 +137,28 @@ def _get_embeddings_from_rgb(image):
     
     return embeddings
 
-def create_embeddings_from_camera():
+def create_embeddings_from_camera(on_captured=None):
     frames = capture_face_frames(1, frame_delay=0)
     if not frames:
         log_error("Не удалось получить изображение с камеры для создания эмбэддингов")
         return None
 
     image, face_box = frames[0]
+    if on_captured is not None:
+        on_captured()
     return get_embeddings_from_frame(image, face_box)
 
 def save_embedding(embedding):
+    if active_embedding_backend() == 'sface':
+        raise ValueError('SFace требует атомарной регистрации пользователя')
     return add_user_embedding(embedding)
+
+
+def register_active_embedding(embedding, *, username=None, user_id=None):
+    """Сохраняет шаблон только в пространстве модели из конфигурации."""
+    if active_embedding_backend() == 'sface':
+        return register_sface_embedding(embedding, username=username, user_id=user_id)
+    return register_dlib_embedding(embedding, username=username, user_id=user_id)
 
 def add_new_user_with_embedding(username, embedding_id):
     return save_user_with_embedding(username, embedding_id)
@@ -105,8 +167,8 @@ def get_users():
     return get_all_users()
 
 def check_for_similar_embeddings_in_db(embedding):
-    user_id, distance = find_nearest_user(embedding)
-    similarity = config.get('similarity', 0.15)
+    user_id, distance = nearest_for_active_model(embedding)
+    similarity = similarity_threshold()
 
     if user_id is None:
         return False, None, None
@@ -170,6 +232,8 @@ def get_adaptive_recognition_config():
 
 def get_bayesian_scoring_config():
     bayesian_config = config.get('bayesian_scoring', {})
+    if active_embedding_backend() == 'sface':
+        bayesian_config = {**bayesian_config, **config.get('embedding_model', {}).get('sface', {}).get('bayesian_scoring', {})}
     enabled = bool(bayesian_config.get('enabled', True))
     prior_probability = float(bayesian_config.get('prior_probability', 0.2))
     decision_threshold = float(bayesian_config.get('decision_threshold', 0.98))
@@ -222,7 +286,7 @@ def match_embedding(embedding):
     кадр не подтверждает ни одного пользователя, но дистанция сохраняется
     для диагностики
     """
-    user_id, distance = find_nearest_user(embedding)
+    user_id, distance = nearest_for_active_model(embedding)
     if user_id is None or distance is None:
         return None, None
 
@@ -238,9 +302,9 @@ def match_embedding(embedding):
     log_debug(
         f'Распознавание: кандидат={user_id}, '
         f'distance={distance:.4f}, '
-        f'порог={config.get("similarity", 0.15):.4f}'
+        f'порог={similarity_threshold():.4f}'
     )
-    if distance >= config.get('similarity', 0.15):
+    if distance >= similarity_threshold():
         return None, distance
     return user_id, distance
 
@@ -280,7 +344,8 @@ def _confirm_fresh_after_database(observation_source, deadline, result):
     """Перед допуском проверяет новый кадр: поиск в БД мог занять время"""
     observation_source.check_cancelled(deadline)
     if result[0]:
-        observation_source.next(deadline)
+        with measure_time('Финальное свежее наблюдение после БД'):
+            observation_source.next(deadline)
     return result
 
 @recognition_db_session()
@@ -363,7 +428,8 @@ def _recognize_adaptive(observation_source, deadline, on_pair=None, embedding_wo
             )
             observation_source.check_cancelled(deadline)
             if embeddings is not None and len(embeddings):
-                evidence.add(*match_embedding(embeddings[0]))
+                with measure_time('Поиск и оценка идентичности в БД'):
+                    evidence.add(*match_embedding(embeddings[0]))
                 decision = evidence.early_decision()
                 if decision is not None:
                     break

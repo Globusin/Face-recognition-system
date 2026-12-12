@@ -53,10 +53,10 @@ def create_connection():
     port = db_config.get('port', 5433)
     dbname = db_config.get('name', 'face-recognition')
     user = db_config.get('user', 'postgres')
-    password = db_config.get('password', 'fID3P8zg')
-    
-    connection_string = f"host={host} port={port} dbname={dbname} user={user} password={password}"
-    return psycopg.connect(connection_string, connect_timeout=5)
+    password = db_config.get('password', '')
+
+    return psycopg.connect(host=host, port=port, dbname=dbname, user=user,
+                           password=password, connect_timeout=5)
 
 def initialize_pgvector():
     """Устанавливает расширение pgvector в базе данных"""
@@ -73,6 +73,7 @@ def create_embeddings_tables():
     create_embeddings_table()
     create_users_table()
     create_users_to_embeddings_table()
+    create_sface_embeddings_table()
     create_access_audit_table()
 
 def create_embeddings_table():
@@ -161,6 +162,84 @@ def create_users_to_embeddings_table():
             
             conn.commit()
             log_debug("Таблица users_to_embeddings успешно создана")
+
+
+def create_sface_embeddings_table():
+    """Отдельное пространство SFace; даже старая ветка не увидит эти векторы."""
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS sface_embeddings (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    embedding vector(128) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS sface_embeddings_user_idx
+                ON sface_embeddings(user_id)
+            """)
+
+
+def register_sface_embedding(embedding, *, username=None, user_id=None):
+    """Атомарная регистрация нового пользователя или шаблона существующего."""
+    if (username is None) == (user_id is None):
+        raise ValueError('Укажите имя нового или ID существующего пользователя')
+    vector = np.asarray(embedding, dtype=np.float32)
+    if vector.shape != (128,) or not np.isfinite(vector).all() or not np.isclose(np.linalg.norm(vector), 1.0, atol=1e-4):
+        raise ValueError('Некорректный нормализованный эмбеддинг SFace')
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            if user_id is None:
+                if not isinstance(username, str) or not username.strip():
+                    raise ValueError('Имя пользователя обязательно')
+                cur.execute("INSERT INTO users (username) VALUES (%s) RETURNING id",
+                            (username.strip(),))
+                user_id = cur.fetchone()[0]
+            else:
+                cur.execute("SELECT id FROM users WHERE id = %s FOR UPDATE", (user_id,))
+                if cur.fetchone() is None:
+                    raise ValueError('Пользователь не найден')
+            cur.execute("""
+                INSERT INTO sface_embeddings (user_id, embedding)
+                VALUES (%s, %s)
+            """, (user_id, embedding_to_string(vector)))
+            return user_id
+
+
+def find_nearest_sface_user(target_embedding):
+    """Никогда не обращается к таблице dlib."""
+    with _lookup_connection() as conn:
+        with conn.cursor() as cur, measure_time("SQL: ближайший пользователь SFace"):
+            cur.execute("""
+                SELECT user_id, embedding <=> %s AS distance
+                FROM sface_embeddings
+                ORDER BY distance, id
+                LIMIT 1
+            """, (embedding_to_string(target_embedding),))
+            result = cur.fetchone()
+            return result if result is not None else (None, None)
+
+
+def get_users_with_embedding_models():
+    """Метаданные регистрации без выдачи биометрических векторов."""
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT u.id, u.username, u.created_at,
+                    EXISTS (SELECT 1 FROM users_to_embeddings l
+                            JOIN embeddings e ON e.id=l.embedding_id WHERE l.user_id=u.id),
+                    EXISTS (SELECT 1 FROM sface_embeddings s WHERE s.user_id=u.id)
+                FROM users u ORDER BY u.id
+            """)
+            return [
+                {'id': uid, 'name': name,
+                 'date_registered': created.strftime('%Y-%m-%d') if created else None,
+                 'embedding_models': [model for model, exists in
+                                      [('dlib', has_dlib), ('sface', has_sface)] if exists]}
+                for uid, name, created, has_dlib, has_sface in cur.fetchall()
+            ]
 
 
 def create_access_audit_table():
@@ -284,6 +363,33 @@ def get_audit_records(limit=50, decision=None, kind=None):
             'details': row[12],
         })
     return records
+
+
+def register_dlib_embedding(embedding, *, username=None, user_id=None):
+    """Сохраняет шаблон нового или существующего пользователя атомарно."""
+    if (username is None) == (user_id is None):
+        raise ValueError('Укажите имя нового или ID существующего пользователя')
+    if username is not None and (not isinstance(username, str) or not 1 <= len(username.strip()) <= 255):
+        raise ValueError('Укажите имя пользователя (до 255 символов)')
+    vector = np.asarray(embedding, dtype=np.float64)
+    if vector.shape != (128,) or not np.isfinite(vector).all():
+        raise ValueError('Некорректный эмбеддинг dlib')
+    with create_connection() as conn:
+        with conn.cursor() as cur:
+            if user_id is None:
+                cur.execute('INSERT INTO users (username) VALUES (%s) RETURNING id',
+                            (username.strip(),))
+                user_id = cur.fetchone()[0]
+            else:
+                cur.execute('SELECT id FROM users WHERE id = %s FOR UPDATE', (user_id,))
+                if cur.fetchone() is None:
+                    raise ValueError('Пользователь не найден')
+            cur.execute('INSERT INTO embeddings (embedding) VALUES (%s) RETURNING id',
+                        (embedding_to_string(vector),))
+            embedding_id = cur.fetchone()[0]
+            cur.execute('INSERT INTO users_to_embeddings (user_id, embedding_id) VALUES (%s, %s)',
+                        (user_id, embedding_id))
+            return user_id
 
 
 def add_user_embedding(embedding):

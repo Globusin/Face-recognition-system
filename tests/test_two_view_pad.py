@@ -48,6 +48,47 @@ class StereoFaceTests(unittest.TestCase):
         self.assertLess(result['plane_max_mm'], 1e-8)
         self.assertLess(result['reprojection_max_px'], 1e-8)
 
+    def test_diagnostic_reconstruction_preserves_geometry(self):
+        primary, secondary = self.project()
+        diagnostics = {}
+        baseline = measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS)
+        result = measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS,
+                                       diagnostics, record_points=True)
+        self.assertEqual(result, baseline)
+        geometry = diagnostics['reconstruction_3d']
+        self.assertEqual(geometry['status'], 'geometry_checked')
+        np.testing.assert_allclose(geometry['points_mm'], self.xyz, atol=1e-8)
+        np.testing.assert_allclose(diagnostics['signed_disparity_px'],
+                                   primary[:, 0] - secondary[:, 0], atol=1e-8)
+        plane = geometry['plane']
+        distances = (self.xyz - plane['origin_mm']) @ np.array(plane['normal'])
+        np.testing.assert_allclose(geometry['signed_plane_distances_mm'], distances, atol=1e-8)
+        json.dumps(diagnostics, allow_nan=False)
+        ordinary = {}
+        measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS, ordinary)
+        self.assertNotIn('reconstruction_3d', ordinary)
+
+    def test_diagnostic_disparity_available_when_vertical_gate_rejects(self):
+        primary, secondary = self.project()
+        secondary[0, 1] += 20
+        diagnostics = {}
+        with self.assertRaises(ValueError):
+            measure_face_geometry(primary, secondary, self.arrays, DEFAULT_LIMITS,
+                                  diagnostics, record_points=True)
+        self.assertEqual(len(diagnostics['signed_disparity_px']), 31)
+        self.assertNotIn('reconstruction_3d', diagnostics)
+
+    def test_diagnostic_reprojection_failure_is_not_verified(self):
+        primary, secondary = self.project()
+        secondary[:, 1] += 6
+        diagnostics = {}
+        with self.assertRaisesRegex(ValueError, 'репроекции'):
+            measure_face_geometry(primary, secondary, self.arrays,
+                                  dict(DEFAULT_LIMITS, max_reprojection_px=1),
+                                  diagnostics, record_points=True)
+        self.assertEqual(diagnostics['reconstruction_3d']['status'], 'triangulated_unverified')
+        self.assertNotIn('plane', diagnostics['reconstruction_3d'])
+
     def test_wait_skips_bad_pairs_and_preserves_strict_limit(self):
         now = time.monotonic_ns()
         def pair(number, delta):
@@ -98,7 +139,7 @@ class StereoFaceTests(unittest.TestCase):
 
     def test_curved_surface_is_not_planar(self):
         curved = self.xyz.copy()
-        curved[14:19, 2] -= 25
+        curved[11:14, 2] -= 25
         result = measure_face_geometry(*self.project(curved), self.arrays, DEFAULT_LIMITS)
         self.assertGreater(result['plane_rms_mm'], 4)
         self.assertGreater(result['nose_eye_plane_difference_mm'], 10)
@@ -134,7 +175,7 @@ class StereoFaceTests(unittest.TestCase):
     def test_landmarks_are_ordered_and_not_detected_twice(self):
         groups = {name: [(100 + index, 150)] * count
                   for index, (name, count) in enumerate(zip(LANDMARK_GROUPS, GROUP_LENGTHS))}
-        with patch('face_recognition.face_locations', return_value=[(0, 200, 200, 0)]) as detect, \
+        with patch('utils.capture.video_capture.detect_faces', return_value=[(0, 0, 200, 200)]) as detect, \
                 patch('face_recognition.face_landmarks', return_value=[groups]) as landmarks:
             points = extract_face_points(self.pair.primary.image)
             self.assertEqual(points.shape, (31, 2))
@@ -144,8 +185,8 @@ class StereoFaceTests(unittest.TestCase):
             self.assertIn('face_locations', landmarks.call_args.kwargs)
 
     def test_absent_or_multiple_faces_are_not_measurable(self):
-        for locations in ([], [(0, 50, 50, 0)] * 2):
-            with patch('face_recognition.face_locations', return_value=locations), \
+        for locations in ([], [(0, 0, 50, 50)] * 2):
+            with patch('utils.capture.video_capture.detect_faces', return_value=locations), \
                     patch('face_recognition.face_landmarks') as landmarks:
                 result = inspect_pair(self.pair, self.arrays, [1280, 720], DEFAULT_LIMITS)
                 self.assertEqual(result['status'], 'not_measurable')

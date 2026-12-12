@@ -19,6 +19,13 @@ class CalibrationApiTests(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
         self.header = {'X-Calibration-Token': 'local-test-secret'}
+        for patcher in (
+            patch('src.monitor.EmbeddingWorker'),
+            patch('src.monitor.load_config', return_value={}),
+            patch('src.monitor.load_override', return_value={}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_disabled_without_configured_secret(self):
         with patch.dict('os.environ', {'CALIBRATION_ADMIN_TOKEN': ''}), \
@@ -84,7 +91,11 @@ class CalibrationApiTests(unittest.TestCase):
         session_id = 'a' * 32
         with tempfile.TemporaryDirectory() as root, patch.object(session, '_root', return_value=Path(root)), \
                 patch.dict('os.environ', {'CALIBRATION_ADMIN_TOKEN': 'local-test-secret'}), \
-                patch('utils.stereo.stereo_calibration.measure_board_geometry', return_value={'mean_error_mm': 0}), \
+                patch('utils.stereo.stereo_calibration.measure_board_geometry', return_value={
+                    'mean_error_mm': 0, 'rectified_points': {
+                        'primary': [[10, 10]] * 49, 'secondary': [[10, 10]] * 49,
+                    },
+                }), \
                 patch('src.app.calibration_session', session):
             folder = Path(root) / session_id
             folder.mkdir()
@@ -151,6 +162,7 @@ class CalibrationApiTests(unittest.TestCase):
         gate = MaintenanceMode()
         gate.requested.set()
         with patch('src.app.maintenance', gate), \
+                patch('utils.face.registration.maintenance', gate), \
                 patch('src.app.authorize_admin', return_value=None), \
                 patch('src.app.create_embeddings_from_camera') as enroll:
             # Отдельное распознавание через API удалено: маршрута нет
@@ -171,6 +183,7 @@ class CalibrationApiTests(unittest.TestCase):
                 patch('src.monitor.initialize_display'), \
                 patch('src.monitor.initialize_lock_controller') as initialize, \
                 patch('src.monitor.FaceObservationSource'), \
+                patch('src.monitor.ConcurrentFaceObservationSource'), \
                 patch('src.monitor.recognize_face_from_camera', side_effect=recognize):
             run_monitoring(stop)
         initialize.return_value.unlock.assert_not_called()

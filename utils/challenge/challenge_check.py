@@ -11,17 +11,17 @@ from utils.capture.camera_manager import CameraUnavailableError
 from utils.challenge.challenge_response import (
     COMMANDS, ChallengeFlow, challenge_settings, observe_face,
 )
-from utils.common.logger import log_error, log_warning
+from utils.common.logger import log_error, log_warning, log_info
+from utils.challenge.buffered_challenge import BUFFERED_COMMANDS
+from utils.challenge.buffered_session import ChallengeDisplayError, display_call, run_buffered_task
+from utils.challenge.challenge_display import show_result
+from utils.challenge.mediapipe_landmarks import scoped_video
 from utils.device.display import DisplayState, NullDisplay
 from utils.face.face_observations import ObservationRejected
 from utils.face.recognition import get_embeddings_from_frame, match_embedding
 
-PROMPT_BASELINE = 'Смотрите\nпрямо\nГлаза открыты'
+PROMPT_BASELINE = 'Смотрите\nпрямо'
 PROMPT_RETURN = 'Вернитесь\nв исходное\nположение'
-
-
-class ChallengeDisplayError(RuntimeError):
-    """Команду не удалось показать: проверка без инструкции недействительна"""
 
 
 class UnavailableChallengeCheck:
@@ -53,11 +53,15 @@ def build_challenge_check(config, display, policy, on_progress=None, *, embeddin
     section = config.get('challenge_response', {}) or {}
     try:
         settings = challenge_settings(section)
-    except ValueError as error:
+        if settings['landmark_backend'] == 'mediapipe':
+            from utils.challenge.mediapipe_landmarks import preload
+            preload()
+    except (ValueError, RuntimeError) as error:
         log_error(f'Задания: ошибка конфигурации, проверка недоступна: {error}')
         return UnavailableChallengeCheck(f'challenge_config_error: {error}')
 
     settings['count'] = policy.challenge_count
+    settings['identity_timeout'] = config.get('authentication', {}).get('identity_timeout_seconds', 10.0)
     return ChallengeCheck(settings, policy, display, on_progress=on_progress,
                           embedding_worker=embedding_worker)
 
@@ -73,11 +77,12 @@ class ChallengeCheck:
     """
 
     def __init__(self, settings, policy, display, on_progress=None,
-                 clock=time.monotonic, *, embedding_worker=None):
+                 clock=time.monotonic, *, embedding_worker=None, wait=None):
         self.settings = settings
         self.policy = policy
         self.display = display
         self.clock = clock
+        self.wait = wait if wait is not None else time.sleep
         self.source = None
         self.on_progress = on_progress
         self._used_sessions = set()
@@ -118,6 +123,7 @@ class ChallengeCheck:
             for name, result in session.checks.items() if name != 'challenge'
         )
 
+    @scoped_video
     def _run(self, session, flow):
         last_stage = None
         last_observation = None
@@ -134,9 +140,15 @@ class ChallengeCheck:
                     break
 
                 try:
-                    observation = self.source.next(session.deadline)
+                    baseline = flow.stage == 'baseline'
+                    limit = self.settings['baseline_timeout' if baseline else 'action_timeout']
+                    stage_deadline = flow.stage_started + limit
+                    observation = self.source.next(min(session.deadline, stage_deadline))
                 except ObservationRejected as error:
-                    flow.fail(str(error), self.clock())
+                    reason = str(error)
+                    if reason == 'timeout' and stage_deadline < session.deadline:
+                        reason = 'baseline_timeout' if baseline else 'action_timeout'
+                    flow.fail(reason, self.clock())
                     break
                 except CameraUnavailableError:
                     flow.fail('camera_unavailable', self.clock())
@@ -148,11 +160,15 @@ class ChallengeCheck:
                     flow.fail('track_changed', self.clock())
                     break
 
+                kwargs = ({'landmark_backend': self.settings['landmark_backend']}
+                          if self.settings.get('landmark_backend', 'dlib') != 'dlib' else {})
+                if flow.angular:
+                    kwargs['include_solvepnp'] = False
                 face = observe_face(
                     observation.primary.image,
                     observation.primary.timestamp_ns / 1e9,
                     face_box=observation.face_box,
-                    verify_identity=False,
+                    verify_identity=False, **kwargs,
                 )
                 if flow.stage != last_stage:
                     self._show_stage(flow)
@@ -164,14 +180,21 @@ class ChallengeCheck:
                     self._publish_progress(session, flow)
                     published_stage = flow.stage
                 if flow.stage == 'prompt':
-                    if flow.tasks:
-                        flow.tasks[-1]['prompt_started_s'] = flow.task_time(self.clock())
-                    self._show_command(flow.command)
-                    # Кадры до завершения вывода команды не засчитываются
-                    flow.acknowledge_prompt(self.clock())
-                    last_stage = 'action'
-                    self._publish_progress(session, flow)
+                    if self.settings['processing_mode'] == 'buffered':
+                        self._run_buffered_task(session, flow, observation)
+                        last_stage = None
+                    else:
+                        if flow.tasks:
+                            flow.tasks[-1]['prompt_started_s'] = flow.task_time(self.clock())
+                        self._show_command(flow.command)
+                        flow.acknowledge_prompt(self.clock())
+                        last_stage = 'action'
+                        self._publish_progress(session, flow)
                     published_stage = flow.stage
+        except ObservationRejected as error:
+            flow.fail(str(error), self.clock())
+        except CameraUnavailableError:
+            flow.fail('camera_unavailable', self.clock())
         except ChallengeDisplayError:
             flow.fail('display_error', self.clock())
         except Exception as error:
@@ -180,29 +203,70 @@ class ChallengeCheck:
 
         self._publish_progress(session, flow)
         if flow.stage != 'passed':
+            if self.settings['processing_mode'] == 'buffered':
+                try:
+                    display_call(show_result, self.display, False)
+                except ChallengeDisplayError:
+                    return CheckResult(CheckStatus.FAIL, 'display_error')
             return CheckResult(CheckStatus.FAIL, flow.reason or 'challenge_failed')
         if last_observation is None:
             return CheckResult(CheckStatus.FAIL, 'identity_not_measured')
-        failure = self._identity_failure(last_observation, session)
+        deadline = min(session.deadline, self.clock() + self.settings.get('identity_timeout', 10.0))
+        if self.settings['processing_mode'] == 'buffered':
+            try:
+                last_observation = self.source.next(deadline, not_before=self.clock())
+                if last_observation is None:
+                    return CheckResult(CheckStatus.FAIL, 'face_lost')
+                if last_observation.track_id != session.tracked_face_id:
+                    return CheckResult(CheckStatus.FAIL, 'track_changed')
+            except ObservationRejected as error:
+                return CheckResult(CheckStatus.FAIL, str(error))
+            except CameraUnavailableError:
+                return CheckResult(CheckStatus.FAIL, 'camera_unavailable')
+        failure = self._identity_failure(last_observation, session, deadline)
+        if self.clock() >= deadline:
+            return CheckResult(CheckStatus.FAIL, 'identity_timeout')
         if failure is not None:
             return CheckResult(CheckStatus.FAIL, failure)
         return CheckResult(CheckStatus.PASS, 'challenge_passed')
 
-    def _publish_progress(self, session, flow):
+    def _run_buffered_task(self, session, flow, observation):
+        def check():
+            if self.clock() >= session.deadline:
+                raise ObservationRejected('session_timeout')
+            self.source.check_cancelled(session.deadline)
+
+        run_buffered_task(
+            flow, self.source.manager, self.display, check,
+            lambda stage, remaining=None, progress=None: self._publish_progress(
+                session, flow, stage, remaining, progress),
+            initial_box=observation.face_box, min_overlap=self.source.min_overlap,
+            clock=self.clock, wait=self.wait,
+        )
+        task = flow.tasks[-1]
+        log_info(f"Задание: записано {task['captured_frames']}, "
+                 f"проанализировано {task['analyzed_frames']} кадров; "
+                 f"обработка {task['processing_seconds']:.2f} с, "
+                 f"результат {task['result']}")
+        self._publish_progress(session, flow)
+
+    def _publish_progress(self, session, flow, stage=None, remaining=None, progress=None):
         """Отдаёт панели текущую стадию задания, не мешая автомату"""
         if self.on_progress is None:
             return
         snapshot = flow.snapshot(self.clock())
         self.on_progress(session.session_id, {
-            'stage': snapshot['stage'],
-            'command': snapshot['command'],
+            'stage': stage or snapshot['stage'],
+            'command': (flow.tasks[-1]['command'] if stage is not None and flow.tasks
+                        else snapshot['command']),
             'completed': snapshot['completed'],
             'total': snapshot['total'],
-            'remaining_seconds': snapshot['remaining_seconds'],
-            'result': snapshot['result'],
+            'remaining_seconds': remaining if stage is not None else snapshot['remaining_seconds'],
+            'stage_progress': progress,
+            'result': None if stage is not None else snapshot['result'],
         })
 
-    def _identity_failure(self, observation, session):
+    def _identity_failure(self, observation, session, deadline):
         """Один эмбеддинг после задания должен принадлежать тому же пользователю"""
         try:
             if self.embedding_worker is None:
@@ -212,7 +276,7 @@ class ChallengeCheck:
             else:
                 embeddings = self.embedding_worker.compute(
                     observation.primary.image, observation.face_box,
-                    lambda: self.source.check_cancelled(session.deadline),
+                    lambda: self.source.check_cancelled(deadline),
                 )
             if not embeddings:
                 return 'identity_not_measured'
@@ -238,7 +302,8 @@ class ChallengeCheck:
             self._show_state(PROMPT_RETURN)
 
     def _show_command(self, command):
-        self._show_state(COMMANDS[command])
+        commands = BUFFERED_COMMANDS if self.settings['processing_mode'] == 'buffered' else COMMANDS
+        self._show_state(commands[command])
 
     def _show_state(self, detail):
         try:

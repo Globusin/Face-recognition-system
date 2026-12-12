@@ -14,7 +14,7 @@ from pathlib import Path
 from utils.access.authentication import CheckResult, CheckStatus
 from utils.common.logger import log_error, log_info, log_warning
 from utils.stereo.stereo_calibration import camera_signature, load_calibration
-from utils.stereo.two_view_pad import inspect_pair
+from utils.stereo.two_view_pad import STALE_PAIR, inspect_pair
 
 LIVE = 'LIVE'
 SPOOF = 'SPOOF'
@@ -30,7 +30,7 @@ DEFAULT_CLASSIFIER = dict(
     flat_plane_rms_mm=1.5,      # Ниже этого рельеф считается плоским
     flat_nose_eye_mm=1.0,
     live_plane_rms_mm=2.0,      # Выше этого рельеф похож на объёмное лицо
-    live_nose_eye_mm=3.0,
+    live_nose_eye_mm=8.0,      # Предварительный порог по экспериментам 03.12.2026
     max_plane_rms_mm=12.0,      # Слишком большой рельеф — не доказательство лица
     max_nose_eye_mm=22.0,
     min_valid_fraction=0.25,
@@ -67,7 +67,9 @@ def liveness_settings(config):
     result_timeout = _number(
         section.get('result_timeout_s', 1.5), 'result_timeout_s',
     )
-    dense_depth = bool(section.get('dense_depth', False))
+    # StereoSGBM доступен только в явных диагностических измерениях админки.
+    # Старый параметр конфигурации не включает его в проверке доступа.
+    dense_depth = False
     mounting_confirmed = section.get('mounting_confirmed') is True
 
     calibration_id = section.get('calibration_id')
@@ -169,13 +171,7 @@ def rule_based_classifier(inspection, settings, calibration_status=None):
     if features['vertical_max_px'] > settings['max_vertical_px']:
         return UNKNOWN, 'Соответствия точек несогласованы по вертикали', features
 
-    if dense.get('status') == 'measured':
-        fraction, pixels = features['valid_fraction'], features['valid_pixels']
-        if fraction is None or pixels is None:
-            return UNKNOWN, 'Плотная карта глубины без метрик', features
-        if (fraction < settings['min_valid_fraction']
-                or pixels < settings['min_valid_pixels']):
-            return UNKNOWN, 'Недостаточно надёжных пикселей глубины', features
+    # Метрики StereoSGBM сохраняются для диагностики, но не участвуют в вердикте.
 
     plane_rms = features['plane_rms_mm']
     nose_eye = features['nose_eye_plane_difference_mm']
@@ -207,6 +203,7 @@ def measure_pair(pair, arrays, image_size, limits, settings, *,
         status=inspection.get('status'),
         decision=decision,
         reason=reason,
+        reason_code=inspection.get('reason_code'),
         features=features,
         metrics=inspection.get('metrics'),
         sparse=inspection.get('sparse_geometry'),
@@ -241,6 +238,28 @@ class StereoLivenessDiagnostics:
         self._loaded = None
         self._failure = None
 
+    def preload(self):
+        """Загружает калибровку после открытия камер, до захвата для сессии.
+
+        Использует ту же проверку и тот же кэш, что и measure. Ошибка
+        не отключает политику required и не превращается в LIVE.
+        """
+        started = time.perf_counter()
+        try:
+            self._calibration()
+        except ValueError as error:
+            log_warning(
+                f'Предварительная загрузка стереокалибровки не удалась: '
+                f'{error}; время={(time.perf_counter() - started) * 1000:.2f} мс'
+            )
+            return False
+        log_info(
+            f'Стереокалибровка предварительно загружена: '
+            f"id={self.settings['calibration_id']}, "
+            f'время={(time.perf_counter() - started) * 1000:.2f} мс'
+        )
+        return True
+
     def measure(self, pair):
         metadata, arrays = self._calibration()
         if camera_signature(self.manager) != metadata['cameras']:
@@ -249,7 +268,7 @@ class StereoLivenessDiagnostics:
         return measure_pair(
             pair, arrays, metadata['image_size'], limits,
             self.settings['classifier'],
-            dense_depth=self.settings['dense_depth'],
+            dense_depth=False,  # В Monitor используем только геометрию по 31 точке.
             calibration_status=metadata.get('status'),
             classifier=self.classifier,
         )
@@ -355,13 +374,16 @@ class StereoCheck:
     только сохраняется в diagnostics и не влияет на допуск
     """
 
-    def __init__(self, diagnostics, mode, worker=None, timeout=1.5):
+    def __init__(self, diagnostics, mode, worker=None, timeout=1.5, *,
+                 retry_wait_seconds=5.0, clock=time.monotonic):
         if mode not in ('advisory', 'required'):
             raise ValueError('Стереопроверка должна быть advisory или required')
         self.diagnostics = diagnostics
         self.mode = mode
         self.worker = worker
         self.timeout = timeout
+        self.retry_wait_seconds = retry_wait_seconds
+        self.clock = clock
         self.source = None
 
     def bind(self, source):
@@ -373,36 +395,127 @@ class StereoCheck:
         self.source = None
 
     def __call__(self, session):
+        started = time.perf_counter()
         result = self._measure(session)
+        check_ms = (time.perf_counter() - started) * 1000
         if result is None:
             status = (CheckStatus.NOT_AVAILABLE if self.mode == 'required'
                       else CheckStatus.SKIPPED)
-            return CheckResult(status, 'stereo_not_ready')
-        session.diagnostics['stereo'] = result
-        decision = result.get('decision')
-        if decision == SPOOF:
-            # SPOOF — обнаруженная атака, независимо от режима проверки
-            return CheckResult(CheckStatus.FAIL, 'liveness_spoof')
-        if self.mode != 'required':
-            # advisory разрешить доступ не может, только запретить по SPOOF
-            return CheckResult(CheckStatus.SKIPPED, 'advisory')
-        if decision == LIVE:
-            return CheckResult(CheckStatus.PASS, 'stereo_live')
-        return CheckResult(
-            CheckStatus.NOT_AVAILABLE,
-            result.get('reason') or 'stereo_inconclusive',
+            check = CheckResult(status, 'stereo_not_ready')
+        else:
+            session.diagnostics['stereo'] = result
+            decision = result.get('decision')
+            if decision == SPOOF:
+                # SPOOF — обнаруженная атака, независимо от режима проверки
+                check = CheckResult(CheckStatus.FAIL, 'liveness_spoof')
+            elif self.mode != 'required':
+                # advisory разрешить доступ не может, только запретить по SPOOF
+                check = CheckResult(CheckStatus.SKIPPED, 'advisory')
+            elif decision == LIVE:
+                check = CheckResult(CheckStatus.PASS, 'stereo_live')
+            else:
+                check = CheckResult(
+                    CheckStatus.NOT_AVAILABLE,
+                    result.get('reason') or 'stereo_inconclusive',
+                )
+        self._log_result(result, check, check_ms)
+        return check
+
+    def _log_result(self, result, check, check_ms):
+        data = result or {}
+        features = data.get('features') or data.get('metrics') or {}
+
+        def fmt(values, key, factor=1.0):
+            value = _metric(values, key)
+            return '-' if value is None else f'{value * factor:.2f}'
+
+        # В parallel время ожидания может быть меньше времени самого замера.
+        # Не складываем эти величины и не пишем отсутствующие метрики как нули.
+        log_info(
+            f"Стереопроверка: mode={self.mode}, "
+            f"parallel={self.worker is not None}, "
+            f"decision={data.get('decision') or UNKNOWN}, "
+            f"measurement_status={data.get('status') or 'not_measured'}, "
+            f"check={check.status.value}, "
+            f"reason={data.get('reason') or check.reason}, "
+            f"check_reason={check.reason}, "
+            f"stale_retries={data.get('stale_retries', 0)}, "
+            f"retry_outcome={data.get('retry_outcome', '-')}, "
+            f"primary_age_ms={fmt(data.get('diagnostics') or {}, 'primary_age_ms')}, "
+            f"secondary_age_ms={fmt(data.get('diagnostics') or {}, 'secondary_age_ms')}, "
+            f"pair={data.get('pair_number', '-')}, "
+            f"delta_ms={fmt(data, 'delta_ms')}, "
+            f"points={fmt(features, 'points')}, "
+            f"plane_rms_mm={fmt(features, 'plane_rms_mm')}, "
+            f"nose_eye_mm={fmt(features, 'nose_eye_plane_difference_mm')}, "
+            f"reprojection_max_px={fmt(features, 'reprojection_max_px')}, "
+            f"vertical_max_px={fmt(features, 'vertical_max_px')}, "
+            f"timing_verified={data.get('timing_verified', False)}, "
+            f"measurement_ms={fmt(data, 'elapsed_seconds', 1000)}, "
+            f"check_ms={check_ms:.2f}"
         )
 
+    @staticmethod
+    def _is_stale(result):
+        # Не повторяем SPOOF, геометрические ошибки и ошибки калибровки.
+        return (result is not None and result.get('decision') == UNKNOWN
+                and result.get('reason_code') == STALE_PAIR)
+
     def _measure(self, session):
-        if self.worker is not None:
-            return self.worker.take(session.session_id, self.timeout)
-        if self.source is None:
-            return None
+        result = None
+        deadline = self.clock() + self.timeout + self.retry_wait_seconds
+        retries = 0
+        outcome = 'not_needed'
         try:
-            observation = self.source.next(session.deadline)
-            if observation is None or observation.pair is None:
-                return None
-            return self.diagnostics.measure(observation.pair)
+            if self.worker is not None:
+                result = self.worker.take(session.session_id, self.timeout)
+            elif self.source is not None:
+                observation = self.source.next(min(session.deadline, deadline))
+                if observation is None or observation.pair is None:
+                    return None
+                result = self.diagnostics.measure(observation.pair)
+
+            # Повторный отбор через источник того же трека, в том числе
+            # после устаревания пары, измеренной параллельным потоком.
+            if self._is_stale(result):
+                outcome = 'source_unavailable'
+                if self.source is not None:
+                    retry_deadline = min(session.deadline, deadline,
+                                         self.clock() + self.retry_wait_seconds)
+                    outcome = 'limit_reached'
+                    while self._is_stale(result) and retries < 2:
+                        if self.clock() >= retry_deadline:
+                            outcome = 'selection_timeout'
+                            break
+                        previous = result.get('pair_number')
+                        observation = self.source.next(retry_deadline)
+                        if observation is None or observation.pair is None:
+                            outcome = 'pair_unavailable'
+                            break
+                        if observation.track_id != session.tracked_face_id:
+                            outcome = 'track_changed'
+                            break
+                        if self.clock() >= retry_deadline:
+                            outcome = 'selection_timeout'
+                            break
+                        pair = observation.pair
+                        if previous is None or pair.number <= previous:
+                            outcome = 'pair_not_new'
+                            break
+                        retries += 1
+                        log_info(
+                            f'Стереопроверка: устаревшая пара {previous}, '
+                            f'повторный отбор {retries}/2, новая пара {pair.number}'
+                        )
+                        result = self.diagnostics.measure(pair)
+                        if not self._is_stale(result):
+                            outcome = 'remeasured'
+                            break
         except Exception as error:
+            outcome = 'interrupted'
             log_warning(f'Стерео-проверка недоступна: {error}')
+        if self.clock() >= deadline:
             return None
+        if result is not None:
+            result = dict(result, stale_retries=retries, retry_outcome=outcome)
+        return result

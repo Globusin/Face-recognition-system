@@ -2,6 +2,7 @@
 from flask import Flask, Response, jsonify, request, session, send_from_directory
 from datetime import timedelta
 import os
+import re
 import sys
 from functools import wraps
 from pathlib import Path
@@ -10,10 +11,11 @@ import cv2
 
 sys.path.append(str(Path(__file__).parent.parent))
 
-from utils.face.recognition import create_embeddings_from_camera, save_embedding, add_new_user_with_embedding
-from utils.storage.db_connect import get_all_users, delete_user_by_id
+from utils.face.recognition import create_embeddings_from_camera, active_embedding_backend, register_active_embedding
+from utils.storage.db_connect import get_users_with_embedding_models, delete_user_by_id
 from utils.capture.camera_manager import CameraError, get_camera_manager, get_public_camera_status
 from utils.common.maintenance import maintenance
+from utils.face.registration import registration_progress
 from utils.stereo.stereo_calibration import calibration_session
 from utils.capture.face_detection_preview import face_detection_preview
 from utils.challenge.challenge_session import challenge_session
@@ -27,6 +29,7 @@ from utils.access.policy_store import (
 from utils.access.status import authentication_service
 from utils.common.config_loader import load_config
 from utils.common.logger import log_error
+from utils.paths import PROJECT_ROOT
 
 app = Flask(__name__)
 app.secret_key = os.urandom(24)
@@ -111,6 +114,28 @@ def challenge_status():
     return jsonify(challenge_session.status())
 
 
+@app.get('/api/challenge/download/<session_id>/<kind>')
+def challenge_download(session_id, kind):
+    # protect_api уже требует HTTPS и авторизацию администратора.
+    if not re.fullmatch(r'[0-9a-f]{32}', session_id):
+        return jsonify(message='Неизвестная сессия'), 404
+    folder = PROJECT_ROOT / 'data' / 'challenge_checks'
+    report = folder / f'{session_id}.json'
+    if not report.is_file() or report.is_symlink():
+        return jsonify(message='Отчёт ещё не сохранён или отсутствует'), 404
+    if kind == 'report':
+        path, mimetype = report, 'application/json'
+    elif re.fullmatch(r'video-[1-3]', kind):
+        path = folder / f'{session_id}_task_{kind[-1]}.avi'
+        mimetype = 'video/x-msvideo'
+    else:
+        return jsonify(message='Неизвестный тип файла'), 404
+    if not path.is_file() or path.is_symlink():
+        return jsonify(message='Файл отсутствует'), 404
+    return send_from_directory(folder, path.name, as_attachment=True,
+                               mimetype=mimetype, max_age=0)
+
+
 @app.post('/api/challenge/<action>')
 @calibration_admin
 def challenge_action(action):
@@ -118,7 +143,8 @@ def challenge_action(action):
     if not isinstance(data, dict):
         return jsonify(message='Неверный формат запроса'), 400
     if action == 'start':
-        return jsonify(challenge_session.start(data.get('consent_confirmed'), data.get('preparation_mode', False)))
+        return jsonify(challenge_session.start(data.get('consent_confirmed'), data.get('preparation_mode', False),
+                                               data.get('options')))
     if action == 'cancel':
         return jsonify(challenge_session.cancel(data.get('session_id')))
     return jsonify(message='Неизвестная команда'), 404
@@ -127,7 +153,9 @@ def challenge_action(action):
 @app.post('/api/calibration/frame/<role>')
 @calibration_admin
 def calibration_frame(role):
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(message='Неверный формат запроса'), 400
     image = calibration_session.download_frame(data.get('session_id'), data.get('observation_id'), role)
     response = Response(image, mimetype='image/png')
     response.headers['Content-Disposition'] = f'attachment; filename="calibration_{role}.png"'
@@ -138,7 +166,7 @@ def calibration_frame(role):
 @app.post('/api/calibration/<action>')
 @calibration_admin
 def calibration_action(action):
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(message='Неверный формат запроса'), 400
     if action == 'start':
@@ -169,7 +197,8 @@ def calibration_action(action):
     if action == 'quality':
         return jsonify(calibration_session.measure_quality(
             data.get('session_id'), data.get('observation_id'), data.get('calibration_id'),
-            data.get('orientation_confirmed'), data.get('mounting_confirmed'), data.get('stationary')))
+            data.get('orientation_confirmed'), data.get('mounting_confirmed'), data.get('stationary'),
+            data.get('position', 'unspecified')))
     if action == 'face':
         response = jsonify(calibration_session.measure_face(
             data.get('session_id'), data.get('calibration_id'), data.get('mounting_confirmed'),
@@ -253,7 +282,8 @@ def camera_frame(role):
         return jsonify({'status': 'error', 'message': 'Кадр не получен'}), 503
 
     image = frame.image
-    if role == 'primary' and request.args.get('haar') == '1':
+    if role == 'primary' and (request.args.get('detection') == '1'
+                              or request.args.get('haar') == '1'):
         face_detection_preview.enable()
         image = face_detection_preview.render(frame)
     max_width = 640
@@ -277,7 +307,7 @@ def camera_frame(role):
 @app.get('/api/authentication/state')
 def authentication_state():
     """Текущее состояние конвейера без идентификаторов пользователя"""
-    return jsonify(authentication_service.public_snapshot())
+    return jsonify(**authentication_service.public_snapshot(), registration=registration_progress.snapshot())
 
 
 @app.get('/api/authentication/history')
@@ -303,9 +333,12 @@ def authentication_history():
 @app.get('/api/authentication/policy')
 def authentication_policy():
     config = load_config()
-    effective = policy_values(apply_override(
-        config, load_override(policy_path(config)),
-    ))
+    try:
+        effective = policy_values(apply_override(
+            config, load_override(policy_path(config)),
+        ))
+    except ValueError:
+        return jsonify(message='Не удалось прочитать сохранённую политику допуска'), 503
     running = authentication_service.running_policy()
     running_values = None
     if running is not None:
@@ -335,33 +368,53 @@ def update_authentication_policy():
     authentication_service.record_policy_change(values, request.remote_addr)
     return jsonify(status='success', policy=values, restart_required=True)
 
+@app.get('/api/embedding-model')
+def embedding_model():
+    return jsonify(backend=active_embedding_backend())
+
+
 @app.route('/api/add_user', methods=['POST'])
 def add_user():
     name = request.args.get('name')
+    existing_id = request.args.get('user_id')
     try:
-        with maintenance.recognition():
-            embeddings = create_embeddings_from_camera()
-    except RuntimeError as error:
-        return jsonify(status='error', message=str(error)), 409
-        
-    if embeddings:
-        if len(embeddings) > 0:
-            embeddings_id = save_embedding(embeddings[0])
-            add_new_user_with_embedding(name, embeddings_id)
+        backend = active_embedding_backend()
+        if existing_id is not None:
+            user_id = int(existing_id)
+            if user_id <= 0 or name is not None:
+                raise ValueError('Укажите ID существующего пользователя или имя нового')
         else:
-            return jsonify({'status': 'not success', 'message': 'error'})
-    else:
-        return jsonify({'status': 'not success', 'message': 'error'})
-    
-    return jsonify({'status': 'success', 'message': 'User added'})
+            user_id = None
+            if not name or not name.strip() or len(name.strip()) > 255:
+                raise ValueError('Укажите имя пользователя (до 255 символов)')
+        with registration_progress.paused():
+            success = False
+            try:
+                registration_progress.countdown()
+                embeddings = create_embeddings_from_camera(on_captured=registration_progress.processing)
+                if embeddings is None or len(embeddings) != 1:
+                    return jsonify(status='error', message='Требуется ровно одно лицо'), 422
+                register_active_embedding(embeddings[0], username=name.strip() if name else None,
+                                          user_id=user_id)
+                success = True
+            finally:
+                registration_progress.finish(success)
+    except (ValueError, RuntimeError) as error:
+        return jsonify(status='error', message=str(error)), 409
+    except Exception as error:
+        log_error(f'Ошибка регистрации шаблона: {error}')
+        return jsonify(status='error', message='Не удалось сохранить шаблон'), 500
+    return jsonify(status='success', message=f'Биометрический шаблон {backend} зарегистрирован',
+                   backend=backend)
+
 
 @app.route('/api/get_users', methods=['GET'])
 def get_users():
     try:
-        users = get_all_users()
-        return jsonify(users)
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        return jsonify(get_users_with_embedding_models())
+    except Exception as error:
+        log_error(f'Ошибка получения списка пользователей: {error}')
+        return jsonify(status='error', message='Не удалось получить список пользователей'), 500
 
 
 @app.route('/api/delete_user/<int:user_id>', methods=['DELETE'])
@@ -373,4 +426,5 @@ def delete_user(user_id):
         else:
             return jsonify({'status': 'error', 'message': 'Пользователь не найден'}), 404
     except Exception as e:
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        log_error(f'Ошибка удаления пользователя: {e}')
+        return jsonify(status='error', message='Не удалось удалить пользователя'), 500

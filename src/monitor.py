@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+import math
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent))
@@ -33,12 +35,13 @@ from utils.stereo.two_view_pad import measurement_limits
 
 def safe_display_state(display, state: DisplayState, detail: str = None) -> None:
     """Обновляет экран, не останавливая монитор при ошибке дисплея"""
-    if maintenance.challenge_running.is_set():
-        return
-    try:
-        display.show_state(state, detail)
-    except Exception as e:
-        log_warning(f"Ошибка обновления TFT дисплея: {e}")
+    with maintenance.display_lock:
+        if maintenance.challenge_running.is_set() or maintenance.registration_running.is_set():
+            return
+        try:
+            display.show_state(state, detail)
+        except Exception as e:
+            log_warning(f"Ошибка обновления TFT дисплея: {e}")
 
 
 def wait_or_stop(stop_event, seconds):
@@ -56,6 +59,11 @@ REASON_TEXT = {
     'challenge_not_passed': 'Задание\nне выполнено',
     'challenge_required': 'Нужно\nзадание',
     'timeout': 'Время\nвышло',
+    'recognition_timeout': 'Распознавание\nслишком долгое',
+    'identity_timeout': 'Проверка лица\nслишком долгая',
+    'session_timeout': 'Время сессии\nвышло',
+    'action_timeout': 'Время записи\nвышло',
+    'processing_timeout': 'Обработка\nслишком долгая',
     'face_lost': 'Лицо\nпотеряно',
     'multiple_faces': 'Несколько\nлиц',
     'track_changed': 'Другое\nлицо',
@@ -80,8 +88,12 @@ def run_monitoring(stop_event=None):
 
     # Загружаем конфигурацию и применяем политику, сохранённую администратором
     config = load_config()
-    if config.get('authentication'):
+    policy_error = ''
+    try:
         config = apply_override(config, load_override(policy_path(config)))
+    except ValueError as error:
+        log_error(f'Политика допуска недоступна: {error}')
+        policy_error = 'policy_config_error'
     audit = config.get('audit') or {}
     if audit and audit.get('enabled', True):
         authentication_service.configure_audit(PostgresAudit())
@@ -119,6 +131,7 @@ def run_monitoring(stop_event=None):
 
     try:
         policy = AccessPolicy.from_config(config)
+        policy.config_error = policy_error
     except ValueError as error:
         # Ошибка конфигурации политики запрещает допуск, а не отключает проверки
         log_error(f'Политика допуска недоступна: {error}')
@@ -128,8 +141,16 @@ def run_monitoring(stop_event=None):
     stereo_diagnostics = None
     stereo_worker = None
     stereo_check = None
+    calibration_prepared = False
     try:
         liveness = liveness_settings(config)
+        log_info(
+            f"Стереопроверка: mode={liveness['mode']}, "
+            f"parallel={liveness['parallel']}, "
+            f"calibration_configured={bool(liveness['calibration_id'])}, "
+            f"mounting_confirmed={liveness['mounting_confirmed']}, "
+            f"challenge_policy={policy.challenge_mode}"
+        )
         if liveness['mode'] != 'off':
             if not liveness['calibration_id'] or not liveness['mounting_confirmed']:
                 log_warning(
@@ -152,6 +173,7 @@ def run_monitoring(stop_event=None):
                 stereo_check = StereoCheck(
                     stereo_diagnostics, liveness['mode'],
                     worker=worker, timeout=liveness['result_timeout'],
+                    retry_wait_seconds=stereo_diagnostics.limits['pair_wait_seconds'],
                 )
     except ValueError as error:
         # Диагностика не должна мешать работе монитора
@@ -171,9 +193,15 @@ def run_monitoring(stop_event=None):
         challenge_check = UnavailableChallengeCheck('challenge_config_error')
 
     settings = config.get('authentication', {})
+    recognition_timeout = settings.get('recognition_timeout_seconds', 15.0)
+    identity_timeout = settings.get('identity_timeout_seconds', 10.0)
+    for value in (recognition_timeout, identity_timeout):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError('Лимиты распознавания и проверки личности должны быть положительными')
+
     engine = AuthenticationEngine(
         lock_controller, maintenance, stop_event,
-        session_timeout=settings.get('session_timeout_seconds', 20.0),
+        session_timeout=None,
         cooldown_seconds=detection_interval,
         door_open_seconds=door_open_time,
         stereo_check=stereo_check,
@@ -185,8 +213,6 @@ def run_monitoring(stop_event=None):
     authentication_service.attach(engine)
     authentication_service.set_running_policy(policy)
 
-    safe_display_state(display, DisplayState.STANDBY, "Готов к работе")
-
     try:
         # Загрузка модели не входит в тайм-аут первой сессии.
         try:
@@ -196,6 +222,9 @@ def run_monitoring(stop_event=None):
             embedding_worker.start(check_start)
         except Exception as error:
             log_warning(f'Не удалось запустить процесс dlib: {error}')
+        if not stop_event.is_set():
+            safe_display_state(display, DisplayState.STARTING)
+            stop_event.wait(1.5)
         while not stop_event.is_set():
             engine.tick()
             if engine.state != AuthenticationState.IDLE:
@@ -203,6 +232,9 @@ def run_monitoring(stop_event=None):
                 continue
 
             if maintenance.requested.is_set():
+                if maintenance.registration_running.is_set():
+                    wait_or_stop(stop_event, 0.1)
+                    continue
                 state = DisplayState.CALIBRATING
                 if maintenance.stereo_measuring.is_set():
                     state = DisplayState.STEREO_MEASURING
@@ -214,6 +246,22 @@ def run_monitoring(stop_event=None):
 
             try:
                 with maintenance.recognition():
+                    def check_worker():
+                        if stop_event.is_set():
+                            raise ObservationRejected('stopped')
+                        if maintenance.requested.is_set():
+                            raise ObservationRejected('maintenance')
+                    embedding_worker.prepare_for_session(check_worker)
+                    if stereo_diagnostics is not None and not calibration_prepared:
+                        # Реальный режим камер известен только после открытия.
+                        # Загрузка и проверка файлов выполняются до ожидания
+                        # лица и запуска тайм-аута аутентификации. При ошибке
+                        # открытия следующий цикл может повторить запуск камер.
+                        check_worker()
+                        stereo_diagnostics.manager.start()
+                        stereo_diagnostics.preload()
+                        calibration_prepared = True
+                        check_worker()
                     safe_display_state(display, DisplayState.STANDBY, "Подойдите\nк камере")
                     source = FaceObservationSource(
                         get_camera_manager(), stop_event, maintenance.requested,
@@ -242,21 +290,25 @@ def run_monitoring(stop_event=None):
                                     # продолжает сбор кадров
                                     on_pair = lambda pair: stereo_worker.submit(session_id, pair)
                                 try:
-                                    return recognize_face_from_camera(
+                                    deadline = time.monotonic() + recognition_timeout
+                                    result = recognize_face_from_camera(
                                         observation_source=tracked_source,
-                                        deadline=engine.session.deadline,
+                                        deadline=deadline,
                                         on_pair=on_pair,
                                         embedding_worker=embedding_worker,
                                     )
+                                    tracked_source.check_cancelled(deadline)
+                                    return result
                                 except ObservationRejected as error:
-                                    engine.cancel(str(error))
+                                    engine.cancel('recognition_timeout' if str(error) == 'timeout' else str(error))
                                     return False, None, None
 
                             def confirm_recovery(session):
+                                deadline = time.monotonic() + identity_timeout
                                 def verify(observation):
                                     embeddings = embedding_worker.compute(
                                         observation.primary.image, observation.face_box,
-                                        lambda: tracked_source.check_cancelled(session.deadline),
+                                        lambda: tracked_source.check_cancelled(deadline),
                                     )
                                     if embeddings is None or not len(embeddings):
                                         return False
@@ -264,11 +316,11 @@ def run_monitoring(stop_event=None):
                                     return user_id == session.user_id
 
                                 try:
-                                    return tracked_source.confirm_recovery(
-                                        verify, session.deadline,
-                                    )
+                                    reason = tracked_source.confirm_recovery(verify, deadline)
+                                    tracked_source.check_cancelled(deadline)
+                                    return reason
                                 except ObservationRejected as error:
-                                    return str(error)
+                                    return 'identity_timeout' if str(error) == 'timeout' else str(error)
 
                             if challenge_check is not None:
                                 challenge_check.bind(tracked_source)

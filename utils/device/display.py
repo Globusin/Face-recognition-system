@@ -16,6 +16,7 @@ from utils.paths import PROJECT_ROOT
 
 class DisplayState(Enum):
     """Состояния системы для вывода на экран"""
+    STARTING = "starting"
     STANDBY = "standby"
     LOOK_AT_CAMERA = "look_at_camera"
     CHALLENGE = "challenge"
@@ -24,6 +25,7 @@ class DisplayState(Enum):
     ACCESS_DENIED = "access_denied"
     ERROR = "error"
     CALIBRATING = "calibrating"
+    REGISTERING = "registering"
     STEREO_MEASURING = "stereo_measuring"
     TIMING_TEST = "timing_test"
 
@@ -64,6 +66,11 @@ DENIED_ANIMATION_REPEATS = 2
 
 # Заголовки, подписи и цвета для каждого состояния
 STATE_THEMES: Dict[DisplayState, Dict[str, Any]] = {
+    DisplayState.STARTING: {
+        "title": "ЗАПУСК",
+        "subtitle": "Начало работы\nсистемы",
+        "fg": (255, 255, 255), "bg": (0, 30, 70), "accent": (0, 150, 255),
+    },
     DisplayState.TIMING_TEST: {
         "title": "ВРЕМЯ", "subtitle": "Двигайте\nдоску",
         "fg": (255, 255, 255), "bg": (20, 40, 20), "accent": (100, 220, 100),
@@ -71,6 +78,10 @@ STATE_THEMES: Dict[DisplayState, Dict[str, Any]] = {
     DisplayState.STEREO_MEASURING: {
         "title": "СТЕРЕО", "subtitle": "Измерение\nлица",
         "fg": (255, 255, 255), "bg": (20, 40, 20), "accent": (100, 220, 100),
+    },
+    DisplayState.REGISTERING: {
+        "title": "РЕГИСТР.", "subtitle": "Смотрите прямо",
+        "fg": (255, 255, 255), "bg": (0, 30, 70), "accent": (0, 150, 255),
     },
     DisplayState.CALIBRATING: {
         "title": "КАМЕРЫ", "subtitle": "Калибровка",
@@ -134,6 +145,9 @@ class Display(ABC):
     @abstractmethod
     def show_state(self, state: DisplayState, detail: Optional[str] = None) -> None:
         """Показывает состояние системы и дополнительную подпись"""
+
+    def show_challenge_image(self, name: str, fallback: str) -> None:
+        self.show_state(DisplayState.CHALLENGE, fallback)
 
     @abstractmethod
     def show_text(
@@ -209,6 +223,7 @@ class TFTDisplay(Display):
         self._small_font = self._load_caption_font(small_font_size)
         self._caption_font = self._load_caption_font(small_font_size)
         self._image_frames = self._load_image_frames()
+        self._challenge_frames = {}
         self._standby_frame = 0
 
     @staticmethod
@@ -308,6 +323,31 @@ class TFTDisplay(Display):
         self._render_state(state, detail)
         self._last_state = state
 
+    @serialized_display_output
+    def show_challenge_image(self, name: str, fallback: str) -> None:
+        allowed = {f'{prefix}_{step:03d}.png'
+                   for prefix in ('turn_left', 'turn_right', 'processing')
+                   for step in (25, 50, 75, 100)}
+        allowed.update(('challenge_success.png', 'challenge_failed.png'))
+        if name not in allowed:
+            raise ValueError('Неизвестный кадр TFT')
+        if name not in self._challenge_frames:
+            path = DISPLAY_IMAGE_DIR / 'challenge' / name
+            try:
+                with Image.open(path) as source:
+                    self._challenge_frames[name] = ImageOps.fit(
+                        source.convert('RGB'), (self.width, self.height),
+                        method=Image.Resampling.LANCZOS)
+            except OSError:
+                log_warning(f'Нет изображения TFT: {path}; используется текст')
+                self._challenge_frames[name] = None
+        image = self._challenge_frames[name]
+        if image is None:
+            self._render_state(DisplayState.CHALLENGE, fallback)
+        else:
+            self._driver.image(image)
+        self._last_state = DisplayState.CHALLENGE
+
     def _render_state(self, state, detail):
         # Известную причину отказа важнее показать, чем проигрывать анимацию
         if detail and state in (DisplayState.ACCESS_DENIED, DisplayState.ERROR):
@@ -342,7 +382,14 @@ class TFTDisplay(Display):
             for line in lines[:4]:
                 s_bbox = draw.textbbox((0, 0), line, font=self._small_font)
                 s_w = s_bbox[2] - s_bbox[0]
-                draw.text(((self.width - s_w) // 2, y_start), line, font=self._small_font, fill=fg)
+                x = (self.width - s_w) // 2
+                prefix, _, direction = line.rpartition(" ")
+                if state == DisplayState.CHALLENGE and direction in ("влево", "вправо"):
+                    draw.text((x, y_start), prefix, font=self._small_font, fill=fg)
+                    offset = draw.textlength(prefix + " ", font=self._small_font) if prefix else 0
+                    draw.text((x + offset, y_start), direction, font=self._small_font, fill=(90, 225, 255))
+                else:
+                    draw.text((x, y_start), line, font=self._small_font, fill=fg)
                 y_start += 16
 
         self._driver.image(image)
