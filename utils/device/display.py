@@ -16,6 +16,7 @@ from utils.paths import PROJECT_ROOT
 
 class DisplayState(Enum):
     """Состояния системы для вывода на экран"""
+    STARTING = "starting"
     STANDBY = "standby"
     LOOK_AT_CAMERA = "look_at_camera"
     CHALLENGE = "challenge"
@@ -65,6 +66,11 @@ DENIED_ANIMATION_REPEATS = 2
 
 # Заголовки, подписи и цвета для каждого состояния
 STATE_THEMES: Dict[DisplayState, Dict[str, Any]] = {
+    DisplayState.STARTING: {
+        "title": "ЗАПУСК",
+        "subtitle": "Начало работы\nсистемы",
+        "fg": (255, 255, 255), "bg": (0, 30, 70), "accent": (0, 150, 255),
+    },
     DisplayState.TIMING_TEST: {
         "title": "ВРЕМЯ", "subtitle": "Двигайте\nдоску",
         "fg": (255, 255, 255), "bg": (20, 40, 20), "accent": (100, 220, 100),
@@ -376,7 +382,14 @@ class TFTDisplay(Display):
             for line in lines[:4]:
                 s_bbox = draw.textbbox((0, 0), line, font=self._small_font)
                 s_w = s_bbox[2] - s_bbox[0]
-                draw.text(((self.width - s_w) // 2, y_start), line, font=self._small_font, fill=fg)
+                x = (self.width - s_w) // 2
+                prefix, _, direction = line.rpartition(" ")
+                if state == DisplayState.CHALLENGE and direction in ("влево", "вправо"):
+                    draw.text((x, y_start), prefix, font=self._small_font, fill=fg)
+                    offset = draw.textlength(prefix + " ", font=self._small_font) if prefix else 0
+                    draw.text((x + offset, y_start), direction, font=self._small_font, fill=(90, 225, 255))
+                else:
+                    draw.text((x, y_start), line, font=self._small_font, fill=fg)
                 y_start += 16
 
         self._driver.image(image)

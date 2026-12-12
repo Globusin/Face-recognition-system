@@ -213,8 +213,6 @@ def run_monitoring(stop_event=None):
     authentication_service.attach(engine)
     authentication_service.set_running_policy(policy)
 
-    safe_display_state(display, DisplayState.STANDBY, "Готов к работе")
-
     try:
         # Загрузка модели не входит в тайм-аут первой сессии.
         try:
@@ -224,6 +222,9 @@ def run_monitoring(stop_event=None):
             embedding_worker.start(check_start)
         except Exception as error:
             log_warning(f'Не удалось запустить процесс dlib: {error}')
+        if not stop_event.is_set():
+            safe_display_state(display, DisplayState.STARTING)
+            stop_event.wait(1.5)
         while not stop_event.is_set():
             engine.tick()
             if engine.state != AuthenticationState.IDLE:
