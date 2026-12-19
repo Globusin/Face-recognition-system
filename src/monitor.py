@@ -356,6 +356,10 @@ def run_monitoring(stop_event=None):
             safe_display_state(display, DisplayState.ERROR, "Ошибка закрытия\nзамка")
         else:
             safe_display_state(display, DisplayState.STANDBY, "Мониторинг\nостановлен")
+        try:
+            lock_controller.close()
+        except Exception as error:
+            log_error(f"Ошибка освобождения GPIO замка: {error}")
         embedding_worker.close()
         if stereo_worker is not None:
             stereo_worker.close()

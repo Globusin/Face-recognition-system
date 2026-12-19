@@ -11,3 +11,5 @@ pyyaml
 Adafruit-Blinka==9.2.0
 adafruit-circuitpython-rgb-display==3.14.6
 pillow==12.3.0
+gpiozero==2.0.1
+lgpio==0.2.2.0; sys_platform == "linux" and platform_machine == "aarch64" and python_version < "3.13"

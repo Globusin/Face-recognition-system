@@ -1,5 +1,3 @@
-"""Доступ к административной панели без доверия к заголовкам прокси"""
-
 import hashlib
 import hmac
 import ipaddress

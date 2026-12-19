@@ -38,6 +38,7 @@ class MonitorAuthenticationTests(unittest.TestCase):
         lock, mode, _ = self.run_monitor(lambda stop, mode: (True, 4, 0.1))
         lock.unlock.assert_called_once()
         lock.lock.assert_called_once()
+        lock.close.assert_called_once()
         self.assertFalse(mode.door_open.is_set())
 
     def test_stop_during_recognition_prevents_unlock(self):

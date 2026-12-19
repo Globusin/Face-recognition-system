@@ -113,7 +113,7 @@ echo "Установка OpenCV"
 echo "Установка dlib (при сборке ограничиваем параллелизм)"
 CMAKE_BUILD_PARALLEL_LEVEL=1 DLIB_NO_GUI_SUPPORT=ON DLIB_USE_CUDA=OFF \
     "$VENV_PYTHON" -m pip install --disable-pip-version-check -v dlib
-"$VENV_PYTHON" -m pip install --disable-pip-version-check --only-binary=numpy,opencv-contrib-python -r "$PROJECT_DIR/requirements.txt"
+"$VENV_PYTHON" -m pip install --disable-pip-version-check --only-binary=numpy,opencv-contrib-python,lgpio -r "$PROJECT_DIR/requirements.txt"
 
 # Проверенные на Pi 4 версии. Устанавливаем тяжёлые пакеты последовательно.
 echo "Установка MediaPipe Face Landmarker"
@@ -332,6 +332,16 @@ fi
 
 # GPIO для Raspberry Pi
 if [[ "$(uname -m)" == "aarch64" ]] && grep -qi "Raspberry Pi" /proc/device-tree/model; then
+    # gpiozero и lgpio устанавливаются из requirements.txt именно в venv.
+    echo "Проверка GPIO-библиотек (без обращения к GPIO)"
+    "$VENV_PYTHON" -c 'from gpiozero import AngularServo; from gpiozero.pins.lgpio import LGPIOFactory; import lgpio; print("gpiozero / lgpio: импорт успешен")'
+    # Ubuntu может назначить gpiochip0 группе dialout вместо gpio.
+    if [ -e /dev/gpiochip0 ]; then
+        GPIO_GROUP="$(stat -c '%G' /dev/gpiochip0)"
+        if [ "$GPIO_GROUP" != root ]; then
+            sudo usermod -aG "$GPIO_GROUP" "$USER"
+        fi
+    fi
     echo "Установка RPi.GPIO"
     "$VENV_PYTHON" -m pip install RPi.GPIO==0.7.1
 fi
